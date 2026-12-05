@@ -2,11 +2,14 @@
 # Local / CI entrypoint. Does not publish anything.
 # Safe for GitHub Actions: does NOT require the authoring-box morning snapshot.
 set -euo pipefail
-cd "$(dirname "$0")/.."
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+cd "$SCRIPT_DIR/.."
 
 # Baseline from upstream/ (do not delete). Live service.py may diverge after 0.4.1.
+# SCRIPT_DIR is absolute; shellcheck cannot follow the dynamic path.
 # shellcheck source=baseline_hashes.sh
-source "$(dirname "$0")/baseline_hashes.sh"
+# shellcheck disable=SC1091
+source "$SCRIPT_DIR/baseline_hashes.sh"
 # Optional override for authoring-box pin; CI skips unless VERIFY_SERVICE_SHA=1.
 SERVICE_SHA="${EXPECTED_SERVICE_SHA:-$SERVICE_SHA}"
 
@@ -50,6 +53,16 @@ echo "== unittest =="
 echo "== py_compile =="
 .venv/bin/python -m py_compile src/layered_memory/*.py tests/*.py
 
+if [[ "${RUN_TYPES:-}" == "1" ]]; then
+  echo "== mypy =="
+  bash "$SCRIPT_DIR/check_types.sh"
+fi
+
+if [[ "${RUN_SHELLCHECK:-}" == "1" ]]; then
+  echo "== shellcheck =="
+  bash "$SCRIPT_DIR/check_shell.sh"
+fi
+
 if [[ "${RUN_COVERAGE:-}" == "1" ]]; then
   echo "== coverage =="
   .venv/bin/pip install -q coverage 2>/dev/null || true
@@ -65,6 +78,16 @@ fi
 if [[ "${RUN_PACKAGING:-}" == "1" ]]; then
   echo "== packaging =="
   bash scripts/check_packaging.sh
+fi
+
+if [[ "${RUN_DOC_COUNTS:-}" == "1" ]]; then
+  echo "== doc counts =="
+  bash "$SCRIPT_DIR/check_doc_counts.sh"
+fi
+
+if [[ "${RUN_VERSION_SYNC:-}" == "1" ]]; then
+  echo "== version sync =="
+  bash "$SCRIPT_DIR/check_version_sync.sh"
 fi
 
 echo "CI OK"

@@ -4,10 +4,14 @@
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 export PYTHONPATH="${ROOT}/src${PYTHONPATH:+:$PYTHONPATH}"
+PYTHON="${ROOT}/.venv/bin/python"
+if [[ ! -x "$PYTHON" ]]; then
+  PYTHON=python3
+fi
 DB="$(mktemp /tmp/lm-footgun.XXXXXX.db)"
 NOW=8640000
 trap 'rm -f "$DB"' EXIT
-"$ROOT/.venv/bin/python" - << PY
+"$PYTHON" - << PY
 from layered_memory import Access, Draft, MemoryService
 svc = MemoryService("$DB")
 access = Access("u", "s", "p", frozenset({
@@ -25,7 +29,7 @@ print(m.memory_id, m.version)
 with svc._transaction() as db:
     print("observed_before", db.execute("SELECT observed FROM memories WHERE id=?", (m.memory_id,)).fetchone()[0])
 PY
-read MID VER < <("$ROOT/.venv/bin/python" - << PY
+read -r MID VER < <("$PYTHON" - << PY
 from layered_memory import MemoryService
 svc = MemoryService("$DB")
 with svc._transaction() as db:
@@ -41,7 +45,7 @@ set +e
 DENY_CODE=$?
 set -e
 test "$DENY_CODE" -eq 1
-"$ROOT/.venv/bin/python" - << PY
+"$PYTHON" - << PY
 import json
 payload = json.load(open("/tmp/lm-cs-deny.json"))
 assert payload["version"] is None
@@ -57,7 +61,7 @@ PY
 "$ROOT/.venv/bin/layered-memory" --db "$DB" --owner u --session s --project p --now "$NOW" \
   --perm memory:write --perm memory:confirm \
   correct-summary "$MID" --version "$VER" --summary 'preserved observed wording'
-"$ROOT/.venv/bin/python" - << PY
+"$PYTHON" - << PY
 from layered_memory import MemoryService
 svc = MemoryService("$DB")
 with svc._transaction() as db:

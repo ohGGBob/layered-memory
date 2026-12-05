@@ -105,7 +105,7 @@ flowchart LR
 2. 若存在**未确认**、摘要可见、且带有当前 `summary_revision` 证据的成员，其 `verified_at` **严格晚于**确认赢家的 `state_time`，则证据更新方胜出；
 3. 若无人确认，按“有摘要、state_time、score”挑选。
 
-`state_time`：当前修订的 `verified_at` → `observed` → `-∞`。  
+`state_time`：当前修订的 `verified_at` → `observed` → `-∞`。
 因此：改字段、字段过期、确认（不加 `summary_revision`）**不作废**证据；`correct_summary`（`summary_revision + 1`）**会**脱离旧证据。
 
 ### 2.6 衰减与保留时钟
@@ -149,42 +149,42 @@ flowchart LR
 
 ### 3.1 身份与防重放
 
-**(I1)** Point 主键为 `INTEGER PRIMARY KEY AUTOINCREMENT`；删除最大 id 后新 id 仍严格更大，绝不复用。  
-**(I2)** `source_hash ∈ tombstones` ⇒ `record_point` 失败。  
+**(I1)** Point 主键为 `INTEGER PRIMARY KEY AUTOINCREMENT`；删除最大 id 后新 id 仍严格更大，绝不复用。
+**(I2)** `source_hash ∈ tombstones` ⇒ `record_point` 失败。
 **(I3)** 库身份：`PRAGMA application_id = 0x4D454D33`（ASCII 解释为 MEM3 系列），`user_version = 4`；拒绝 `:memory:` 与身份不符的文件。v3→v4 迁移时 `summary_revision` 回填为当时的 `revision`。
 
 ### 3.2 作用域与领养
 
-**(I4)** `_scoped`：同 owner、未遗忘；project 作用域在 `access.project is None` 时不可见；`(scope_ref, session_project)` 必须匹配当前 access。  
-**(I5)** 遗忘记忆 A（若 A 领养了 B 的来源 point）会隐藏并 tombstone 该 point，但不得删除 B 的 membership，也不得删除 B 的摘要。  
+**(I4)** `_scoped`：同 owner、未遗忘；project 作用域在 `access.project is None` 时不可见；`(scope_ref, session_project)` 必须匹配当前 access。
+**(I5)** 遗忘记忆 A（若 A 领养了 B 的来源 point）会隐藏并 tombstone 该 point，但不得删除 B 的 membership，也不得删除 B 的摘要。
 **(I6)** 相同 `canonical_key` 出现在不同 scope 时不得合并。
 
 ### 3.3 版本与证据
 
-**(I7)** 字段值修改只加 `version`，不加 `revision` / `summary_revision`。确认、衰减清摘要/字段、遗忘、改摘要等结构变化加 `revision`；**仅** `correct_summary` 改文本时加 `summary_revision`。  
-**(I8)** 字段过期/维护不得增加 `summary_revision`，不得使已有摘要证据失效。  
-**(I9)** 晚摄入但 `observed_at` 更早的新事实，不能仅凭摄入顺序覆盖已确认事实；须挂上更晚证据。  
+**(I7)** 字段值修改只加 `version`，不加 `revision` / `summary_revision`。确认、衰减清摘要/字段、遗忘、改摘要等结构变化加 `revision`；**仅** `correct_summary` 改文本时加 `summary_revision`。
+**(I8)** 字段过期/维护不得增加 `summary_revision`，不得使已有摘要证据失效。
+**(I9)** 晚摄入但 `observed_at` 更早的新事实，不能仅凭摄入顺序覆盖已确认事实；须挂上更晚证据。
 **(I10)** 纠正旧约束措辞，不得使其在约束列表中赢过已确认的更新约束。
 
 ### 3.4 权限与确认（含 0.4.1）
 
-**(I11)** 设置摘要/字段 `permission` 时调用方必须已持有该权限。  
-**(I12)** `memory:decay` 不得代替 `memory:decay_owner`。  
-**(I13)** `correct_summary` / `attest`：若摘要设有 `permission`，调用方必须持有之；否则分别返回 `None` / `False`。  
-**(I14)** `correct_summary` 省略 `observed_at` 时**保留**已有 `observed`；显式传入才替换；文本不变则不升 `version`、不改 `observed`。  
+**(I11)** 设置摘要/字段 `permission` 时调用方必须已持有该权限。
+**(I12)** `memory:decay` 不得代替 `memory:decay_owner`。
+**(I13)** `correct_summary` / `attest`：若摘要设有 `permission`，调用方必须持有之；否则分别返回 `None` / `False`。
+**(I14)** `correct_summary` 省略 `observed_at` 时**保留**已有 `observed`；显式传入才替换；文本不变则不升 `version`、不改 `observed`。
 **(I15)** `confirm_memory` 对已过期（非 `_field_live`）字段返回 `None`。
 
 ### 3.5 检索与衰减
 
-**(I16)** 短时 point 窗口仅含当前 location、未隐藏、`created ≤ now` 的 point；无 `conversation:read` 则为空（不阻止摘要检索）。  
-**(I17)** 确认字段（不确认摘要）后，90 天外摘要不可检索，但永久字段仍可通过 `read_permanent_details` 读取；衰减不得把仍有永久字段的记忆直接 forget。  
-**(I18)** L1 命中必须剥离 `summary` 文本。  
+**(I16)** 短时 point 窗口仅含当前 location、未隐藏、`created ≤ now` 的 point；无 `conversation:read` 则为空（不阻止摘要检索）。
+**(I17)** 确认字段（不确认摘要）后，90 天外摘要不可检索，但永久字段仍可通过 `read_permanent_details` 读取；衰减不得把仍有永久字段的记忆直接 forget。
+**(I18)** L1 命中必须剥离 `summary` 文本。
 **(I19)** 衰减阶段无论是否改数据都写入 `retention_jobs`；绝对 `expires` 优先于 `permanent`。
 
 ### 3.6 票据
 
-**(I20)** 票仅进程内；跨进程 `open_details` 失败。  
-**(I21)** 过期票在 `_ticket_for` 查找时从字典移除（0.4.1）。  
+**(I20)** 票仅进程内；跨进程 `open_details` 失败。
+**(I21)** 过期票在 `_ticket_for` 查找时从字典移除（0.4.1）。
 **(I22)** 导致 `version` 变化的操作使既有票在打开时因 version 校验失败。
 
 ### 3.7 赢家选择（伪代码）
@@ -243,7 +243,7 @@ else:
 
 本库不以在线基准为主，而以**可复现表征测试**锁定语义。于 2026-12-05（Asia/Shanghai）在本树验证：
 
-- 单元测试 **142** 项全部通过（`unittest discover -s tests`）；
+- 单元测试 **145** 项全部通过（`unittest discover -s tests`）；
 - `bash scripts/check_morning.sh` → **MORNING CHECKS OK**（含 examples、packaging 冒烟）；
 - 公开 CI：`.github/workflows/ci.yml` → `scripts/ci.sh`（Python 3.10–3.13；不依赖 morning snapshot）；
 - 覆盖率（历史报告）：`service.py` ≈ 99%（残留主要为 decay stage-60 单线程不可达 `break`），`batch.py` / `cli.py` ≈ 100%。
@@ -288,6 +288,7 @@ else:
 | `REVIEW-QWEN.md` / `REVIEW-INDEX.md` | 审查与晨间索引 |
 | `ACCEPTANCE-DRAFT.md` | 验收与测试计数 |
 | `examples/optin_042.sh` | 0.4.2 可选 API 冒烟（erase-text / export-by-id / decay 过滤） |
+| `examples/api_optin_042.py` | 同上，走 Python API（纳入 `run_all.sh`） |
 | `docs/MIGRATION.md` | 单文件基线 → 包装包迁移说明 |
 | `.github/workflows/ci.yml` | 公开 CI（无 morning snapshot 依赖） |
 | `SECURITY.md` | 本地操作者威胁模型备忘 |
@@ -315,12 +316,12 @@ pid = svc.record_point(access, "meal", "午餐吃什么", "猪脚饭")
 #        svc.run_decay(access, project="p", session="s")       # opt-in filter
 ```
 
-CLI 概览与安装见仓库根目录 `README.md`。公开 CI 见 `.github/workflows/ci.yml`；0.4.2 可选开关示例见 `examples/optin_042.sh`。
+CLI 概览与安装见仓库根目录 `README.md`。公开 CI 见 `.github/workflows/ci.yml`（3.12 含 mypy/shellcheck）；0.4.2 可选开关示例见 `examples/optin_042.sh` / `examples/api_optin_042.py`；类型/文档闸门见 `scripts/check_types.sh` 等。
 
 ## 参考文献（仓库内）
 
-1. `DESIGN.md` — schema v4 设计说明.  
-2. `PERMISSIONS.md` — 权限与公开 API 表.  
-3. `CHANGELOG.md` — 0.4.1 / 0.4.2 语义差分.  
-4. `upstream/layered_memory.py` — 修复版单文件基线实现.  
+1. `DESIGN.md` — schema v4 设计说明.
+2. `PERMISSIONS.md` — 权限与公开 API 表.
+3. `CHANGELOG.md` — 0.4.1 / 0.4.2 语义差分.
+4. `upstream/layered_memory.py` — 修复版单文件基线实现.
 5. `tests/` — 表征与回归测试套件.

@@ -1,7 +1,14 @@
-# Morning clean snapshot (authoring box)
+# Morning snapshot pointer
 
-Optional sibling path on the authoring machine: `/workspace/layered-memory-morning-snapshot`.
+Authoring-box optional mirror: `/workspace/layered-memory-morning-snapshot`
+(override with `MORNING_SNAPSHOT`).
 
-That directory is **not** part of this git repository. Refreshed at end of public-prep hour (CI / examples / docs; package **0.4.2**, ~12:00 Asia/Shanghai 2026-12-05).
-`upstream/` baseline SHA-256 `9be6b577…` intact; live `service.py` SHA-256 `bb1306a9…`.
-Gate: `bash scripts/check_morning.sh`.
+That directory is **not** part of this git repository. Refresh with:
+
+```bash
+bash scripts/refresh_morning_snapshot.sh
+# or: make refresh-snapshot
+```
+
+Refreshed during closing polish (~13:28+ Asia/Shanghai 2026-12-05): mypy/shellcheck/doc/version gates,
+issue templates, batch typing fix, api_optin example; package **0.4.2**, **145** tests. Publish still postponed.

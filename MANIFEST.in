@@ -3,6 +3,8 @@ include NOTICE
 include README.md
 include CONTRIBUTING.md
 include SECURITY.md
+include RELEASING.md
+include CITATION.cff
 include CHANGELOG.md
 include DESIGN.md
 include PERMISSIONS.md
@@ -25,6 +27,8 @@ prune build
 prune dist
 prune coverage-report/html
 recursive-include .github *.yml
+recursive-include .github *.md
+include .github/CODEOWNERS
 prune notes
 global-exclude *.egg-info
 prune src/layered_memory.egg-info

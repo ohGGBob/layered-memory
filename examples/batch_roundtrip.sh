@@ -1,8 +1,16 @@
 #!/usr/bin/env bash
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-LM="${ROOT}/.venv/bin/layered-memory"
 PY="${ROOT}/.venv/bin/python"
+if [[ ! -x "$PY" ]]; then
+  PY=python3
+  export PYTHONPATH="${ROOT}/src${PYTHONPATH:+:$PYTHONPATH}"
+fi
+if [[ -x "${ROOT}/.venv/bin/layered-memory" ]]; then
+  LM=("${ROOT}/.venv/bin/layered-memory")
+else
+  LM=("$PY" -m layered_memory)
+fi
 DB="$(mktemp /tmp/lm-batch.XXXXXX.db)"
 NOW=8640000
 BATCH="$(mktemp /tmp/lm-batch.XXXXXX.jsonl)"
@@ -16,13 +24,13 @@ cat > "$BATCH" << JSONL
 {"op":"search","query":"猪脚饭","now":${NOW}}
 JSONL
 echo "== import =="
-"$LM" --db "$DB" --owner u --session s --project p --now "$NOW" import "$BATCH"
+"${LM[@]}" --db "$DB" --owner u --session s --project p --now "$NOW" import "$BATCH"
 echo "== export with query =="
-"$LM" --db "$DB" --owner u --session s --project p --now "$NOW" \
+"${LM[@]}" --db "$DB" --owner u --session s --project p --now "$NOW" \
   export --all-owner --query 猪脚饭 --field phone -o "$OUT"
 cat "$OUT"
 echo "== export --all-owner without --query (get_memory path) =="
-"$LM" --db "$DB" --owner u --session s --project p --now "$NOW" \
+"${LM[@]}" --db "$DB" --owner u --session s --project p --now "$NOW" \
   export --all-owner -o "$OUT2"
 "$PY" - << PY
 import json

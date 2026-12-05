@@ -9,3 +9,6 @@
 | [../SECURITY.md](../SECURITY.md) | Local-operator threat model |
 | [../CHANGELOG.md](../CHANGELOG.md) | Version history |
 | [../REVIEW-INDEX.md](../REVIEW-INDEX.md) | Reviewer entrypoint |
+| [../RELEASING.md](../RELEASING.md) | Postponed public-publish checklist |
+| [../CITATION.cff](../CITATION.cff) | Citation metadata |
+

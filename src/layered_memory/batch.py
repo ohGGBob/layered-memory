@@ -2,8 +2,11 @@
 
 Export may use the documented owner-level raw-audit SQLite read boundary
 solely to discover memory ids for ``--all-owner``. All field/summary values
-still go through MemoryService methods.
+still go through MemoryService methods (including ``get_memory`` for
+summary-live by-id rows when search does not surface them).
 """
+
+# SPDX-License-Identifier: MIT
 
 from __future__ import annotations
 
@@ -124,14 +127,28 @@ def export_memory(
     if hit is None and permanent is None:
         return None
 
-    version = hit.version if hit is not None else permanent[0]
+    # permanent_field_catalog return is lightly annotated upstream-style;
+    # after the guard above, at least one of hit/permanent is set.
+    if hit is not None:
+        version = hit.version
+        summary = hit.summary
+        permanent_flag = bool(hit.permanent)
+        level = hit.level
+        score = hit.score
+    else:
+        assert permanent is not None
+        version = permanent[0]
+        summary = None
+        permanent_flag = True
+        level = None
+        score = None
     record: dict[str, Any] = {
         "memory_id": memory_id,
         "version": version,
-        "summary": hit.summary if hit is not None else None,
-        "permanent": bool(hit.permanent) if hit is not None else True,
-        "level": hit.level if hit is not None else None,
-        "score": hit.score if hit is not None else None,
+        "summary": summary,
+        "permanent": permanent_flag,
+        "level": level,
+        "score": score,
         "fields": {},
         "permanent_fields": {},
     }
@@ -250,7 +267,7 @@ def apply_import_op(
             source_key=_resolve(op["source_key"], ctx),
             now=now,
         )
-        result: dict[str, Any] = {"op": kind, "point_id": point_id}
+        result = {"op": kind, "point_id": point_id}
         ctx["last_point_id"] = point_id
         if "alias" in op:
             ctx[str(op["alias"]) + "_point_id"] = point_id
@@ -412,7 +429,8 @@ def apply_import_op(
         return {"op": kind, "point_id": point_id, "erased": ok}
 
     if kind == "search":
-        result = svc.search(
+        # Use a distinct name: an earlier branch used `result` as a dict.
+        search_result = svc.search(
             access,
             _resolve(op.get("query", ""), ctx),
             limit=int(op.get("limit", 10)),
@@ -420,7 +438,7 @@ def apply_import_op(
         )
         return {
             "op": kind,
-            "point_ids": list(result.point_ids),
+            "point_ids": list(search_result.point_ids),
             "hits": [
                 {
                     "memory_id": hit.memory_id,
@@ -430,7 +448,7 @@ def apply_import_op(
                     "level": hit.level,
                     "score": hit.score,
                 }
-                for hit in result.hits
+                for hit in search_result.hits
             ],
         }
 

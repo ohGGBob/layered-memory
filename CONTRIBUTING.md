@@ -8,14 +8,19 @@
 
 ## Local checks
 
-If `make` is available: `make test` / `make ci` / `make morning`.
+If GNU make is available (`apt install make` on Debian/Ubuntu): `make test` / `make ci` / `make morning` / `make types` / `make shellcheck` / `make verify`.
 
 ```bash
+bash scripts/bootstrap_dev.sh
+# or manually:
 python3 -m venv .venv
 .venv/bin/pip install -e . --no-deps
+# optional: .venv/bin/pip install -e ".[dev]"  # mypy + build
 ./run_tests.sh
 ./scripts/ci.sh
 RUN_EXAMPLES=1 RUN_PACKAGING=1 ./scripts/ci.sh
+bash scripts/check_types.sh      # optional mypy
+bash scripts/check_shell.sh      # optional shellcheck
 ```
 
 Authoring-box morning gate (optional snapshot path): `bash scripts/check_morning.sh`.
@@ -27,3 +32,8 @@ GitHub Actions runs `.github/workflows/ci.yml` → `scripts/ci.sh` on Python 3.1
 ## Docs map
 
 `docs/PRINCIPLES.md` · `DESIGN.md` · `PERMISSIONS.md` · `CHANGELOG.md` · `REVIEW-INDEX.md` · `SECURITY.md`
+
+## Publishing
+
+See [RELEASING.md](RELEASING.md). Do not create remotes or push until the owner asks.
+

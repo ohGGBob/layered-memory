@@ -29,3 +29,14 @@ from layered_memory import MemoryService, Access, __version__
 ./scripts/ci.sh
 cmp upstream/layered_memory.py src/layered_memory/service.py || true  # expect diverge after 0.4.1
 ```
+
+## Dev checks (optional)
+
+```bash
+pip install -e '.[dev]'   # mypy + build; or just: bash scripts/check_types.sh
+bash scripts/check_types.sh
+bash scripts/check_shell.sh
+```
+
+`service.py` stays lightly annotated on purpose (upstream heritage + SHA pin).
+

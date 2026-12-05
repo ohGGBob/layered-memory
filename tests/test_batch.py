@@ -572,3 +572,43 @@ class BatchMissBranchTests(unittest.TestCase):
         self.assertEqual(row["memory_id"], mid)
         self.assertEqual(row["summary"], "headline")
         self.assertEqual(row["version"], 1)
+
+    def test_export_permanent_only_when_hit_missing(self):
+        """When search/get_memory miss but permanent catalog hits, export still works."""
+        from unittest import mock
+        from layered_memory.batch import export_memory
+        from layered_memory.service import Search
+
+        mid = "mem-perm-only"
+        access = Access(
+            "u", "s", "p",
+            frozenset({
+                "conversation:read", "conversation:write", "memory:write",
+                "memory:read_pinned",
+            }),
+        )
+
+        with mock.patch.object(
+            self.svc, "search", return_value=Search((), (), ()),
+        ), mock.patch.object(
+            self.svc, "get_memory", return_value=None,
+        ), mock.patch.object(
+            self.svc, "permanent_field_catalog",
+            return_value=(7, (("address", "address", 1),)),
+        ), mock.patch.object(
+            self.svc, "read_permanent_details",
+            return_value={"address": "新港西路"},
+        ):
+            row = export_memory(
+                self.svc, access, mid,
+                query="nope", now=self.t, include_details=True,
+            )
+        self.assertIsNotNone(row)
+        self.assertEqual(row["memory_id"], mid)
+        self.assertEqual(row["version"], 7)
+        self.assertIsNone(row["summary"])
+        self.assertTrue(row["permanent"])
+        self.assertIsNone(row["level"])
+        self.assertIsNone(row["score"])
+        self.assertEqual(row["permanent_fields"]["address"], "新港西路")
+

@@ -44,4 +44,17 @@ Documentation = "README.md"
 [tool.setuptools.package-data]
 layered_memory = ["py.typed"]
 
+[project.optional-dependencies]
+dev = ["mypy>=1.8", "build"]
+
+[tool.mypy]
+python_version = "3.10"
+mypy_path = "src"
+explicit_package_bases = true
+warn_unused_ignores = true
+warn_redundant_casts = true
+pretty = true
+show_error_codes = true
+# MemoryService keeps upstream-style light annotations; default mypy still
+# type-checks call sites in cli/batch. Do not flip service.py just for typing.
 

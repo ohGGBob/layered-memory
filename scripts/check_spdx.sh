@@ -1,0 +1,26 @@
+#!/usr/bin/env bash
+# Ensure packaging modules (except pinned service.py) carry SPDX MIT headers.
+set -euo pipefail
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
+cd "$ROOT"
+
+fail=0
+for f in src/layered_memory/__init__.py src/layered_memory/__main__.py \
+         src/layered_memory/batch.py src/layered_memory/cli.py \
+         examples/api_optin_042.py; do
+  if ! grep -Fq 'SPDX-License-Identifier: MIT' "$f"; then
+    echo "error: missing SPDX in $f" >&2
+    fail=1
+  else
+    echo "ok $f"
+  fi
+done
+# service.py intentionally has no SPDX churn (SHA pin)
+if grep -Fq 'SPDX-License-Identifier' src/layered_memory/service.py; then
+  echo "note: service.py unexpectedly has SPDX (SHA pin may need refresh)" >&2
+fi
+if [[ "$fail" -ne 0 ]]; then
+  exit 1
+fi
+echo "SPDX OK"

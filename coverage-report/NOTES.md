@@ -1,3 +1,13 @@
+# Coverage / API review notes (closing polish, 2026-12-05 ~13:23–14:02 Asia/Shanghai)
+
+Suite **145** tests (+1 permanent-only export characterization). No `service.py` edits; residual miss at decay stage-60 `break` (~line 1214) unchanged on purpose.
+
+| Module | Cover (expected) |
+| --- | --- |
+| `service.py` | ~99% (miss 1214 only) |
+| `batch.py` / `cli.py` | ~100% after typing-only + permanent-only lock |
+| TOTAL | ~99% (1 statement) |
+
 # Coverage / API review notes (public-prep hour, 2026-12-05 ~11:06 Asia/Shanghai)
 
 After morning 0.4.2 suite (**142** tests). No service edits this hour; coverage figures unchanged from prior report:

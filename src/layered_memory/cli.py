@@ -8,6 +8,8 @@ should prefer ``read-fields`` or the interactive ``session`` command when
 walking catalog → open-details.
 """
 
+# SPDX-License-Identifier: MIT
+
 from __future__ import annotations
 
 import argparse
@@ -974,6 +976,13 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="layered-memory",
         description="Local CLI for the layered memory SQLite service.",
+        epilog=(
+            "Docs: README.md · docs/PRINCIPLES.md · DESIGN.md · PERMISSIONS.md. "
+            "Tickets are process-local; prefer read-fields or session across processes. "
+            "Reserved defaults: retention from started; forget leaves text; "
+            "run_decay is owner-global; non-WAL; L1 summary may be null."
+        ),
+        formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     parser.add_argument(
         "-V",
@@ -1203,7 +1212,6 @@ def build_parser() -> argparse.ArgumentParser:
     )
     session.set_defaults(func=cmd_session)
 
-
     correct_detail = sub.add_parser(
         "correct-detail",
         help=(
@@ -1238,7 +1246,6 @@ def build_parser() -> argparse.ArgumentParser:
         ),
     )
     correct_summary.set_defaults(func=cmd_correct_summary)
-
 
     export = sub.add_parser(
         "export",
@@ -1276,7 +1283,11 @@ def build_parser() -> argparse.ArgumentParser:
 
     import_cmd = sub.add_parser(
         "import",
-        help="Replay a JSONL batch of public-API ops (record/confirm/append/...)",
+        help=(
+            "Replay a JSONL batch of public-API ops "
+            "(record, confirm, append, classify, attest, adopt, "
+            "correct_summary, correct_detail, forget, erase_point, search)"
+        ),
     )
     import_cmd.add_argument("file", type=Path, help="JSONL file of op objects")
     import_cmd.add_argument(

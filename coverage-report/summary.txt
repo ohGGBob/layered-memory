@@ -1,9 +1,16 @@
-Name                             Stmts   Miss  Cover   Missing
---------------------------------------------------------------
-src/layered_memory/__init__.py       3      0   100%
-src/layered_memory/__main__.py       4      0   100%
-src/layered_memory/batch.py        231      0   100%
-src/layered_memory/cli.py          555      0   100%
-src/layered_memory/service.py      697      1    99%   1214
---------------------------------------------------------------
-TOTAL                             1490      1    99%
+layered-memory coverage snapshot — closing polish 2026-12-05 Asia/Shanghai
+
+Suite: 145 tests OK
+Command: coverage run --source=layered_memory -m unittest discover -s tests -q
+
+Name                            Stmts   Miss  Cover
+---------------------------------------------------
+src/layered_memory/batch.py       245      0   100%
+src/layered_memory/cli.py         563      0   100%
+src/layered_memory/service.py     732      1    99%
+---------------------------------------------------
+TOTAL                            1540      1    99%
+
+Residual miss: service.py decay stage-60 empty-field break (~line 1214). Do not edit service.py to chase it.
+service.py SHA pin: bb1306a9c29a333ef9719a9de2963ac8df760a09e91a469b6cd4256b6989a4af
+upstream SHA pin:  9be6b577160eea93c81e575ce1316dbec7a9be92204cb9890b40a9eb8ac306bb

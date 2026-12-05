@@ -9,6 +9,8 @@ Schema v4 的本地分层记忆库：对话观测点、可确认的摘要与字�
 - **许可**：MIT（Copyright 2026 ohGGBob）— 见 [LICENSE](LICENSE) · [NOTICE](NOTICE)
 - **贡献**：见 [CONTRIBUTING.md](CONTRIBUTING.md)
 - **安全备忘**：见 [SECURITY.md](SECURITY.md)
+- **发布清单（暂缓）**：见 [RELEASING.md](RELEASING.md)
+- **引用**：见 [CITATION.cff](CITATION.cff)
 - **版本**：0.4.2
 
 本树由修复版单文件实现包装而来。原始基线保存在 `upstream/`（勿删）。现行 `src/layered_memory/service.py` 在 0.4.1 起相对基线有**有意分歧**（摘要权限、`observed` 保留、拒绝确认过期字段、过期票驱逐）；0.4.2 增加默认不变的可选 API。
@@ -29,7 +31,7 @@ python3 -m venv .venv
 
 不安装也可以：`PYTHONPATH=src python3 -m unittest discover -s tests -v`。
 
-用户交付的原始 9 项回归在 `tests/test_layered_memory.py`；另有 invariants、CLI、session REPL、durability、batch、并发衰减、search levels 等表征测试。全量 **142** 项（分文件表见 `ACCEPTANCE-DRAFT.md`）。
+用户交付的原始 9 项回归在 `tests/test_layered_memory.py`；另有 invariants、CLI、session REPL、durability、batch、并发衰减、search levels 等表征测试。全量 **145** 项（分文件表见 `ACCEPTANCE-DRAFT.md`）。
 
 一门闸：
 
@@ -74,6 +76,23 @@ layered-memory -V
 - `confirm` 拒绝已过期字段。`expires` 仍压过已钉住的 `permanent`（衰减可清）。
 - Export 对 summary-live 记忆走 `get_memory`；仅权限/过期/作用域不可见时仍报 `not_visible_via_public_api`。
 
+
+## 库用法（摘录）
+
+```python
+from layered_memory import Access, Draft, MemoryService
+
+access = Access("u", "s", "p", frozenset({
+    "conversation:write", "memory:write", "memory:forget", "conversation:erase",
+}))
+svc = MemoryService("memory.db")
+point = svc.record_point(access, "meal", "猪脚饭", source_key="meal")
+adm = svc.consolidate(access, point, Draft("猪脚饭", "meal"), admission_score=1)
+hit = svc.get_memory(access, adm.memory_id)  # level == "ID" when summary-live
+svc.forget_memory(access, adm.memory_id)  # default leaves point text
+# svc.forget_memory(access, adm.memory_id, erase_text=True)  # needs conversation:erase
+```
+
 ## 关键语义（详见 DESIGN.md / PRINCIPLES.md）
 
 - 证据挂在 `summary_revision` 上。改字段、字段过期、确认不作废证据；`correct_summary` 会。
@@ -85,13 +104,14 @@ layered-memory -V
 
 ## 持续集成
 
-GitHub Actions：[`.github/workflows/ci.yml`](.github/workflows/ci.yml) 在 Python 3.10–3.13 上跑 `scripts/ci.sh`（upstream 基线 SHA 检查 + unittest + `py_compile`）。3.12 额外跑 `examples/run_all.sh` 与 `scripts/check_packaging.sh`。**不**依赖作者机上的 morning snapshot 路径。
+GitHub Actions：[`.github/workflows/ci.yml`](.github/workflows/ci.yml) 在 Python 3.10–3.13 上跑 `scripts/ci.sh`（upstream 基线 SHA 检查 + unittest + `py_compile`）。3.12 额外跑 mypy、shellcheck、`examples/run_all.sh` 与 `scripts/check_packaging.sh`。**不**依赖作者机上的 morning snapshot 路径。
 
 本地等价：
 
 ```bash
 ./scripts/ci.sh
 RUN_EXAMPLES=1 RUN_PACKAGING=1 ./scripts/ci.sh
+RUN_TYPES=1 RUN_SHELLCHECK=1 ./scripts/ci.sh   # 可选 mypy / shellcheck
 # 作者机钉扎 live service SHA（可选）：
 VERIFY_SERVICE_SHA=1 ./scripts/ci.sh
 ```
@@ -101,7 +121,7 @@ VERIFY_SERVICE_SHA=1 ./scripts/ci.sh
 ## 示例与覆盖率
 
 ```bash
-bash examples/run_all.sh   # walkthrough + batch + footgun + optin_042
+bash examples/run_all.sh   # walkthrough + batch + footgun + optin_042 + api_optin_042
 .venv/bin/coverage run --source=layered_memory -m unittest discover -s tests -q
 .venv/bin/coverage report --include='*/layered_memory/service.py,*/layered_memory/batch.py,*/layered_memory/cli.py'
 ```

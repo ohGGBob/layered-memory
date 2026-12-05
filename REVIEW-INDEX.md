@@ -1,7 +1,7 @@
 # Morning reviewer index — layered memory (2026-12-05)
 
-**Canonical tree:** this repository (historically `/workspace/layered-memory` on the authoring box).  
-**Upstream baseline** `upstream/layered_memory.py` must remain intact (SHA-256 `9be6b577…`).  
+**Canonical tree:** this repository (historically `/workspace/layered-memory` on the authoring box).
+**Upstream baseline** `upstream/layered_memory.py` must remain intact (SHA-256 `9be6b577…`).
 **Live** `src/layered_memory/service.py` **intentionally diverges** after 0.4.1 footgun fixes (SHA-256 `bb1306a9…`).
 
 原理说明（论文体）：[`docs/PRINCIPLES.md`](docs/PRINCIPLES.md)。
@@ -21,7 +21,7 @@ bash scripts/check_morning.sh    # preferred one-shot gate
 ./run_tests.sh
 ```
 
-Package **0.4.2** · **142 tests**.
+Package **0.4.2** · **145 tests**.
 
 ## Where things live
 
@@ -43,7 +43,7 @@ Package **0.4.2** · **142 tests**.
 | `SECURITY.md` | Local-operator threat-model notes |
 | `NOTICE` | Upstream provenance + copyright pointer |
 | `NIGHTLOG.md` | Stretch-by-stretch authoring log |
-| `examples/` / `scripts/` | Walkthroughs (incl. `optin_042.sh`) + CI / morning / packaging |
+| `examples/` / `scripts/` | Walkthroughs (incl. `optin_042.sh` / `api_optin_042.py`) + CI / morning / packaging / types / shellcheck / doc+version gates |
 
 ## Characterization (post-0.4.2)
 
@@ -57,7 +57,7 @@ Still intentionally unchanged by default:
 6. `append_details` returns `None` at `started+75d` while search may continue to ~90d
 7. In-process tickets only (use `read-fields` / `session` across process boundaries)
 
-Fixed in 0.4.1: summary permission on `correct_summary`/`attest`; omitting `observed_at` preserves `observed`; `confirm` rejects expired fields; expired tickets evicted on lookup.  
+Fixed in 0.4.1: summary permission on `correct_summary`/`attest`; omitting `observed_at` preserves `observed`; `confirm` rejects expired fields; expired tickets evicted on lookup.
 Added in 0.4.2: `get_memory`; export visibility for summary-live ids; optional erase-text / decay filters.
 
 ## Remaining risks / next work
@@ -65,4 +65,5 @@ Added in 0.4.2: `get_memory`; export visibility for summary-live ids; optional e
 - Service coverage ~99%; residual miss is decay stage-60 empty-field `break` (see `coverage-report/NOTES.md`).
 - Product may want tighter audit than today’s raw-owner view.
 - Do not delete `upstream/` or build web/bot integration without an explicit product decision.
-- Public CI: `.github/workflows/ci.yml` (no morning-snapshot requirement).
+- Public CI: `.github/workflows/ci.yml` (no morning-snapshot requirement; 3.12 also runs mypy + shellcheck).
+- Publish still postponed until the owner asks; pyproject URLs already point at the forthcoming repo.

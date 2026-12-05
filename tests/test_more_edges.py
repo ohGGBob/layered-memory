@@ -653,5 +653,28 @@ class VersionHelpAndMainTests(unittest.TestCase):
             shutil.rmtree(tmp, ignore_errors=True)
 
 
+
+class PackageMarkerTests(unittest.TestCase):
+    def test_py_typed_marker_shipped(self):
+        import layered_memory
+        from pathlib import Path
+        typed = Path(layered_memory.__file__).with_name("py.typed")
+        self.assertTrue(typed.is_file(), typed)
+        self.assertEqual(typed.read_text(), "")
+
+    def test_baseline_hash_pins_match_tree(self):
+        import hashlib
+        import re
+        from pathlib import Path
+        root = Path(__file__).resolve().parents[1]
+        text = (root / "scripts" / "baseline_hashes.sh").read_text()
+        up = re.search(r'UPSTREAM_SHA="([0-9a-f]{64})"', text).group(1)
+        svc = re.search(r'SERVICE_SHA="([0-9a-f]{64})"', text).group(1)
+        def sha(path: Path) -> str:
+            return hashlib.sha256(path.read_bytes()).hexdigest()
+        self.assertEqual(sha(root / "upstream" / "layered_memory.py"), up)
+        self.assertEqual(sha(root / "src" / "layered_memory" / "service.py"), svc)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -32,8 +32,12 @@ jobs:
         # scripts/ci.sh checks the upstream baseline SHA; live service may diverge.
         run: ./scripts/ci.sh
 
-      - name: Examples + packaging smoke
+      - name: Types, shellcheck, examples, packaging
         if: matrix.python-version == '3.12'
         run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq shellcheck
+          bash scripts/check_types.sh
+          bash scripts/check_shell.sh
           bash examples/run_all.sh
           bash scripts/check_packaging.sh

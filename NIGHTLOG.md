@@ -671,3 +671,18 @@ Also later in-hour: SECURITY/NOTICE/Makefile/editorconfig, docs/MIGRATION.md, wo
 
 Not done this hour: push public GitHub repo (needs user device login / explicit publish step); no MemoryService default-semantics edits.
 Wrap (~11:58): re-verified 142 tests, examples, packaging, and `check_morning.sh` OK. Reverted a draft edit to `upstream/README.md` so `upstream/` stays intact.
+
+## Closing polish (2026-12-05 ~13:23–14:02 Asia/Shanghai)
+
+User: 「在最后做四十分钟的开发吧，不准提前停止」. Constraints unchanged: local SoT; no remotes; keep upstream + service SHA pins; no reserved-default flips; no filler tests; do not stop early.
+
+Landed (packaging/docs/typing; version stays **0.4.2**):
+- batch.py mypy-clean (permanent-only export narrowing; search-op `result` reuse); characterization + py.typed marker lock → **145** tests.
+- Gates: `check_types.sh`, `check_shell.sh`, `check_doc_counts.sh` (incl. ACCEPTANCE table sum), `check_version_sync.sh`, `check_spdx.sh`, `refresh_morning_snapshot.sh`.
+- Makefile targets + `make verify`; CI 3.12 runs types+shellcheck+examples+packaging; optional `RUN_*` flags in `ci.sh`.
+- Public-prep files: issue/PR templates, CODEOWNERS, dependabot (actions), RELEASING.md, CITATION.cff; SPDX on packaging modules (not pinned `service.py`).
+- Packaging smoke: sdist content, installed `py.typed`, installed-wheel `get_memory`/`forget(erase_text=True)`, forget/decay help locks.
+- Examples: LM/python fallbacks; `api_optin_042.py` in `run_all.sh`; CLI `--help` epilog + import ops list.
+- Docs sync: README library snippet, CHANGELOG/ACCEPTANCE/PRINCIPLES/DESIGN/SECURITY/NOTICE/SNAPSHOT.
+
+Not done: create/push `ohGGBob/layered-memory` remote; no `service.py` / `upstream/` edits; reserved defaults untouched.

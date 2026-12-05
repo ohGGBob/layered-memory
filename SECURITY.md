@@ -19,3 +19,8 @@
 
 Prefer opening a private report to the repository owner (`ohGGBob`) rather than
 filing a public issue that includes production data.
+
+If/when the public GitHub repository exists, GitHub private vulnerability
+reports are also acceptable. Still avoid attaching production databases or
+raw conversation dumps.
+

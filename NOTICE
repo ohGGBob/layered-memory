@@ -6,3 +6,7 @@ The unmodified baseline delivered by the user is preserved under upstream/
 (for comparison and CI SHA checks). Live code lives in src/layered_memory/.
 
 Licensed under the MIT License. See LICENSE.
+
+Packaging modules under src/layered_memory/ (except the pinned
+service.py baseline descendant) carry SPDX-License-Identifier: MIT.
+

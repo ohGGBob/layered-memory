@@ -168,4 +168,94 @@ if grep -Fqx "layered-memory $INSTALLED" "$OOPS_OUT" "$OOPS_ERR"; then
   exit 1
 fi
 
+
+echo "== sdist includes key docs =="
+SDIST_DIR="$WHEEL_DIR/sdist-tree"
+rm -rf "$SDIST_DIR"
+mkdir -p "$SDIST_DIR"
+"$PY" -m pip install -q build
+"$PY" -m build --sdist -o "$WHEEL_DIR" -q
+SDIST="$(find "$WHEEL_DIR" -maxdepth 1 -name 'layered_memory-*.tar.gz' | head -n 1)"
+if [[ -z "$SDIST" ]]; then
+  echo "error: no sdist built under $WHEEL_DIR" >&2
+  ls -la "$WHEEL_DIR" >&2 || true
+  exit 1
+fi
+tar -tzf "$SDIST" >"$WHEEL_DIR/sdist.list"
+for need in \
+  LICENSE \
+  RELEASING.md \
+  CITATION.cff \
+  docs/PRINCIPLES.md \
+  docs/MIGRATION.md \
+  upstream/layered_memory.py \
+  .github/workflows/ci.yml \
+  .github/CODEOWNERS \
+  scripts/baseline_hashes.sh \
+  scripts/check_types.sh \
+  scripts/refresh_morning_snapshot.sh \
+  scripts/bootstrap_dev.sh \
+  examples/optin_042.sh \
+  examples/api_optin_042.py \
+  src/layered_memory/py.typed
+ do
+  if ! grep -Eq "/${need}$|^[^/]+/${need}$" "$WHEEL_DIR/sdist.list"; then
+    # tarball paths are layered_memory-VERSION/...
+    if ! grep -F "/${need}" "$WHEEL_DIR/sdist.list" >/dev/null; then
+      echo "error: sdist missing $need" >&2
+      grep -E 'RELEASING|PRINCIPLES|CODEOWNERS|check_types' "$WHEEL_DIR/sdist.list" >&2 || true
+      exit 1
+    fi
+  fi
+done
+echo "sdist OK: $SDIST"
+
+echo "== py.typed present in install =="
+"$VENV_DIR/bin/python" -c "import layered_memory; from pathlib import Path; typed=Path(layered_memory.__file__).with_name(\"py.typed\"); assert typed.is_file(), typed; print(\"py.typed OK\", typed)"
+
+echo "== installed API smoke (get_memory / forget erase_text) =="
+API_OUT="$WHEEL_DIR/api-smoke.out"
+"$VENV_DIR/bin/python" - <<'APIPY' >"$API_OUT"
+import tempfile
+from pathlib import Path
+from layered_memory import DAY, Access, Draft, MemoryService
+
+access = Access(
+    "u", "s", "p",
+    frozenset({
+        "conversation:read", "conversation:write", "conversation:erase",
+        "memory:write", "memory:forget", "memory:read_pinned",
+        "memory:manage_fields", "memory:confirm", "memory:decay_owner",
+    }),
+)
+with tempfile.TemporaryDirectory() as tmp:
+    svc = MemoryService(Path(tmp) / "m.db")
+    now = 100 * DAY
+    pid = svc.record_point(access, "q", "a", source_key="k", now=now)
+    adm = svc.consolidate(access, pid, Draft("sum", "k"), admission_score=1, now=now)
+    hit = svc.get_memory(access, adm.memory_id, now=now)
+    assert hit is not None and hit.level == "ID", hit
+    assert svc.forget_memory(access, adm.memory_id, now=now, erase_text=True) is True
+print("installed API smoke OK")
+APIPY
+grep -qx 'installed API smoke OK' "$API_OUT"
+
+echo "== forget/decay help mention 0.4.2 opt-ins =="
+FORGET_HELP="$WHEEL_DIR/forget-help.out"
+DECAY_HELP="$WHEEL_DIR/decay-help.out"
+set +e
+"$VENV_DIR/bin/layered-memory" forget --help >"$FORGET_HELP"
+FORGET_CODE=$?
+"$VENV_DIR/bin/layered-memory" decay --help >"$DECAY_HELP"
+DECAY_CODE=$?
+set -e
+if [[ "$FORGET_CODE" -ne 0 || "$DECAY_CODE" -ne 0 ]]; then
+  echo "error: forget/decay --help failed" >&2
+  cat "$FORGET_HELP" "$DECAY_HELP" >&2
+  exit 1
+fi
+grep -q -- '--erase-text' "$FORGET_HELP"
+grep -q -- '--only-project' "$DECAY_HELP"
+grep -q -- '--only-session' "$DECAY_HELP"
+
 echo "PACKAGING CHECK OK"

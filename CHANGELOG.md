@@ -2,6 +2,29 @@
 
 From user zip `upstream-fixed-layered-memory.zip` through local overnight track (Asia/Shanghai 2026-12-04 → 2026-12-05), plus morning footgun fixes.
 
+## Closing polish (2026-12-05 ~13:23–14:02 Asia/Shanghai)
+
+Packaging / typing / docs only; **no** MemoryService default-semantics changes; **no** remotes; `service.py` / `upstream/` SHAs unchanged.
+
+### Fixed
+- `batch.py` mypy-clean: permanent-only export path no longer indexes a possibly-null catalog; import `search` op no longer reuses a `dict`-annotated `result` name (false `dict has no attribute point_ids` under mypy).
+- Example `batch_roundtrip.sh` falls back to `python -m layered_memory` when the console script is missing; `correct_summary_footgun.sh` uses `read -r`.
+- `ci.sh` / `check_morning.sh` compute `SCRIPT_DIR` before `cd` so sourcing `baseline_hashes.sh` works when invoked via bare script name.
+
+### Added
+- `scripts/check_types.sh` + `[tool.mypy]` / optional `dev` extra; `make types`; `RUN_TYPES=1` in `ci.sh`.
+- `scripts/check_shell.sh` + `make shellcheck`; `RUN_SHELLCHECK=1`; shellcheck-clean scripts/examples.
+- Public-release GitHub polish: issue template, PR template, `CODEOWNERS`.
+- CI (3.12): types + shellcheck + examples + packaging.
+- Gates: `check_types` / `check_shell` / `check_doc_counts` (incl. ACCEPTANCE table sum) / `check_version_sync` / `check_spdx` / `refresh_morning_snapshot` / `bootstrap_dev`; `make verify`.
+- Public-repo polish: issue/PR templates, CODEOWNERS, dependabot (Actions), `RELEASING.md`, `CITATION.cff`; SPDX on packaging modules (not pinned `service.py`).
+- Packaging smoke: sdist content, installed `py.typed`, installed-wheel `get_memory`/`forget(erase_text=True)`, forget/decay opt-in help locks.
+- Examples/docs: LM/python fallbacks; `api_optin_042.py` in `run_all.sh`; CLI `--help` epilog + import ops list; README library snippet; SECURITY/NOTICE/editorconfig tweaks.
+- Characterization: permanent-only export, `py.typed` marker, baseline hash pins (**145** tests).
+- Morning: live-tree secret-ish scan; snapshot file presence checks for new release files.
+
+Package version remains **0.4.2**.
+
 ## Public-prep hour (2026-12-05 ~11:06–12:00 Asia/Shanghai)
 
 Packaging / CI / examples only; **no** MemoryService default-semantics changes; **no** remotes pushed this hour.

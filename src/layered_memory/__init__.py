@@ -3,6 +3,8 @@
 本包包装用户交付的修复实现；upstream/ 为基线。0.4.1 起 service 相对基线有有意语义收紧，见 CHANGELOG。
 """
 
+# SPDX-License-Identifier: MIT
+
 from layered_memory.service import (
     APP_ID,
     DAY,

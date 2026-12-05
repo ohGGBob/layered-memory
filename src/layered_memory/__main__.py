@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 from layered_memory.cli import main
 import sys
 

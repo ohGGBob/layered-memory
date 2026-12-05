@@ -225,3 +225,10 @@ db.close()
 ```
 
 `tests/test_durability.py` 验证：默认模式不是 WAL；外部打开 WAL 后，再构造 `MemoryService` 仍可读写既有记忆。票据仍只在进程内存中，与 journal 模式无关。
+
+## Packaging / typing notes (non-semantic)
+
+- `py.typed` ships with the package; `scripts/check_types.sh` runs mypy over `src/layered_memory`.
+- `service.py` stays lightly annotated (upstream heritage + SHA pin). Do not rewrite annotations just to chase strict mypy.
+- Public CI (Python 3.12 job) also runs shellcheck and packaging/sdist content checks.
+

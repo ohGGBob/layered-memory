@@ -317,6 +317,11 @@ class CliSearchAppendWindowTests(unittest.TestCase):
             "get_memory by-id",
             "summary to null",
             "started+75d",
+            # Top-level epilog (closing polish)
+            "docs/PRINCIPLES.md",
+            "Tickets are process-local",
+            "retention from started",
+            "correct_summary, correct_detail, forget",
         ):
             self.assertIn(needle, help_text, needle)
         for needle in (
