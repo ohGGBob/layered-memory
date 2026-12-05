@@ -1,0 +1,144 @@
+# Changelog — layered memory (overnight packaging)
+
+From user zip `upstream-fixed-layered-memory.zip` through local overnight track (Asia/Shanghai 2026-12-04 → 2026-12-05), plus morning footgun fixes.
+
+## Docs / public-prep (2026-12-05 Asia/Shanghai)
+
+- Added `docs/PRINCIPLES.md` (Chinese paper-like principles).
+- MIT `LICENSE` (Copyright 2026 ohGGBob); `pyproject.toml` license → MIT.
+- README / DESIGN / PERMISSIONS / REVIEW-INDEX aligned to 0.4.2 (ticket eviction, test count 142, optional APIs).
+- `.gitignore` expanded; no remote created in this step.
+
+## 0.4.2 (2026-12-05 ~09:29–10:20 Asia/Shanghai) — opt-in APIs
+
+Still authorized under the morning hour. Defaults unchanged.
+
+### Added
+- `forget_memory(..., erase_text=False)` / CLI `forget --erase-text` (needs `conversation:erase`); default still leaves point text.
+- `MemoryService.get_memory(access, memory_id)` public by-id fetch when summary-live (Hit level `"ID"`). Export uses it so `--all-owner` no longer needs a matching query for live summaries.
+- `run_decay(..., project=None, session=None)` / CLI `decay --only-project` / `--only-session` opt-in filters (exclude user scope; session requires project). Default remains owner-global.
+
+### Docs / tests
+- Characterization inverted for export visibility; new locks for erase-text, get_memory, decay filters.
+- Package version **0.4.2**.
+
+## 0.4.1 (2026-12-05 ~09:24–10:24 Asia/Shanghai) — morning semantic fixes
+
+User authorized edits to `service.py` for characterized footguns. `upstream/layered_memory.py` remains the pre-change baseline (SHA-256 `9be6b577…`); live `service.py` is intentionally diverged (`bb1306a9…`).
+
+### Changed (MemoryService)
+- `correct_summary` / `attest` now require holding the summary `permission` when one is set (deny → `None` / `False`).
+- `correct_summary` without `observed_at` **preserves** existing `observed`; only an explicit `observed_at` replaces it.
+- `confirm_memory` rejects already-expired (not `_field_live`) fields → `None` (no permanent pin on dead fields).
+- `_ticket_for` evicts expired tickets from the in-process map on lookup (behavior-compatible; stops slow map growth).
+
+### Docs / CLI / tests
+- CLI help, session help, warnings, `PERMISSIONS.md`, examples updated to match.
+- Characterization tests inverted to lock the new deny/preserve/reject behavior.
+- `scripts/check_morning.sh` now asserts upstream intact + expected service divergence hash (no longer requires byte identity).
+- Package version **0.4.1**.
+
+### Deferred (still documented, unchanged this hour)
+- Retention clock still from `started` (future `valid_from` footgun).
+- Default `forget` still leaves point text; default `run_decay` still owner-global; default non-WAL; L1 `Hit.summary = None`; export get-by-id gap; no explicit forget-erase-text option yet.
+
+## Overnight local track (pre-0.4.1; packaging only)
+
+> Historical note: through 0.4.0, `service.py` ≡ upstream. The identity claim below is historical for that track.
+
+### Added
+- Package layout: `src/layered_memory/` (`service`, `cli`, `batch`, `py.typed`), `pyproject.toml`, `.venv`, console script `layered-memory`.
+- Operator CLI: record/search/confirm/permanent-read/forget/decay/catalog/open-details/read-fields/attest/adopt/erase-point/classify/append/audit/session/correct-detail/correct-summary/import/export.
+- Interactive `session` REPL (one process keeps tickets valid).
+- JSONL batch import/export via public API only (`batch.py`); documented raw-audit id discovery for `--all-owner`.
+- Tests: original 9 + invariants + CLI + session + cli edges + durability + field_ops + subprocess tickets + batch/fuzz + api_edges (**79**).
+- Docs: `DESIGN.md`, `REVIEW-QWEN.md`, `PERMISSIONS.md`, `ACCEPTANCE-DRAFT.md`, `REVIEW-INDEX.md`, `NIGHTLOG.md`, `coverage-report/`.
+- Examples: `operator_walkthrough.sh`, `correct_summary_footgun.sh`, `batch_roundtrip.sh`.
+- CI helpers: `scripts/ci.sh`, `.github/workflows/ci.yml`, `run_tests.sh`.
+
+### Fixed (packaging / CLI only)
+- `open-details --token` so tickets starting with `-` are not eaten by argparse.
+- Permanent field export uses catalog version (avoids version mismatch).
+- Import JSONL parse errors reported per row.
+
+
+### Stretch 7 (2026-12-05 ~00:41– Asia/Shanghai)
+- Batch: shared `_parse_jsonl_line` / `iter_jsonl`; export `not_visible_via_public_api` rows now include a `hint` (no get-by-id; pair `--all-owner` with `--query` and/or permanent fields).
+- Tests: +7 batch gap/characterization cases → **86** total.
+- Coverage: `batch.py` ~98%, overall ~96%.
+- Docs: corrected cloud Origin status (rewrite happened, then reverted to SHA-256 `9be6b577…`; local remains SoT) in `REVIEW-INDEX.md` / `ACCEPTANCE-DRAFT.md`.
+
+### Stretch 8 (2026-12-05 ~00:44– Asia/Shanghai)
+- Batch: unsupported-op error now raised from final dispatch (same message); empty-query export fallback covered with stubbed search → **batch.py 100%**.
+- Tests: `BatchMissBranchTests`, `test_service_validation.py`, `test_main_module.py` → **96** total.
+- Coverage: service ~98%, batch 100%, cli ~99%, overall ~98%.
+
+### Stretch 9 (2026-12-05 ~00:46– Asia/Shanghai)
+- Characterization: `tests/test_service_branches.py` (9) chasing residual service branches → service ~99% (only decay stage-60 unreachable break left).
+- Clean morning snapshot: `/workspace/layered-memory-morning-snapshot` (no `.venv`).
+- Tests **105**; overall coverage ~99%.
+
+### Stretch 10 (2026-12-05 ~00:48– Asia/Shanghai)
+- Concurrent decay / multi-handle stress: `tests/test_concurrent_decay.py` (4) — unique retention jobs, stage storm, decay+writers, owner-global footgun lock.
+- Morning packet CLI smoke re-verified; snapshot refreshed.
+- Tests **109**; coverage still ~99% (1214 only).
+
+### Stretch 11 (2026-12-05 ~00:50– Asia/Shanghai)
+- Verified all example scripts on temp DBs; hardened `operator_walkthrough.sh` (mktemp JSON); added `examples/run_all.sh` + optional `RUN_EXAMPLES=1` in `scripts/ci.sh`.
+- Seeded stress: `tests/test_stress_seeded.py` (writer/search/decay storm).
+- Tests **110**.
+
+### Stretch 12 (2026-12-05 ~00:51– Asia/Shanghai)
+- Consistency audit: live ≡ snapshot for acceptance files; service ≡ upstream; no secrets/.venv in snapshot; ACCEPTANCE test table matches 110.
+- Added `scripts/check_morning.sh` (cmp + unittest + examples + snapshot hygiene). Fixed `scripts/ci.sh` so `CI OK` prints after optional examples.
+
+### Stretch 13 (2026-12-05 ~00:52– Asia/Shanghai)
+- Careful public-API re-read vs tests/docs. New characterizations: search L1 redacts summary; append_details None at +75d while search may still hit. DESIGN search-scoring subsection; tests +110→**112**.
+
+### Stretch 14 (2026-12-05 ~00:55– Asia/Shanghai)
+- Operator-facing alignment for stretch-13 findings: CLI `search`/`append` help + session hints; PERMISSIONS/README/walkthrough notes; CLI tests that search JSON may have `summary: null` on L1 and append returns null version at +75d.
+### Intentionally not changed
+- Documented service footguns (valid_from clock, forget leaving text, correct_summary permission/observed, confirm of dead fields, ticket eviction, owner-global decay).
+
+### Stretch 15 (2026-12-05 ~00:55–00:57 Asia/Shanghai)
+- Operator footgun coverage audit vs CLI/PERMISSIONS/README (no service semantics).
+- Filled real gaps: forget text-retention, confirm-expired, attest permission skip, catalog non-eviction, decay owner-wide, export `not_visible` help; PERMISSIONS `valid_from` footnote.
+- Help lock test → **115** tests. Snapshot refreshed.
+
+### Stretch 16 (2026-12-05 ~00:57– Asia/Shanghai)
+- Docs quality pass only (no service / no new tests). Fixed stale README **114** → **115**, ACCEPTANCE “第十四班结束 / 115” attribution, and REVIEW-INDEX vs ACCEPTANCE §4 numbering crosswalk. README already had the external-WAL pragma note; added `check_morning.sh` pointer.
+
+### Stretch 17 (2026-12-05 ~01:15 Asia/Shanghai)
+- Ported a cleaned subset of the finished Origin draft (`notes/origin-test_more_edges.py`, `notes/origin-bench_record_search_decay.py`) without copying a rewritten `service.py`.
+- CLI honesty: `correct-summary` no-op (same text, version unchanged) no longer claims `observed=NULL`; warning says the call leaves observed unchanged. Real footgun warning kept when the summary changes. Same fix in the session REPL.
+- Packaging/CLI quality: `layered-memory version` and parent `-V` / `--package-version` print `layered-memory 0.4.0` without `--db/--owner/--session`. In-process `runpy` coverage of `__main__.py`. `cmd_audit` read-only open failure → exit 2. `scripts/check_packaging.sh` (local wheel, throwaway venv, no publish) hooked from `check_morning.sh` and optional `RUN_PACKAGING=1` in `ci.sh`.
+- Deterministic `examples/bench_record_search_decay.py` (not in `run_all.sh`); unit test locks JSON shape only.
+- Tests **115 → 124**. Snapshot refreshed.
+
+### Stretch 20 (2026-12-05 ~04:10 Asia/Shanghai)
+- CLI: `version` short-circuit now rejects trailing tokens (`version --oops`, `version extra`, `-V extra`) and falls through to argparse (exit 2). The negative-number heuristic matches argparse (`-1`, `-0.5`, `-.5` are values; `-1x` / separate `-1e5` are options). Invalid `--now` values (`--now abc`, `--now=-1x`) also fall through. Attached `--now=-1e5` still short-circuits because `float()` accepts it.
+- Tests: +3 in `tests/test_more_edges.py` — trailing-token rejection, `--now` heuristic lock, packaging script refuses unsafe `WHEEL_DIR`/`VENV_DIR` without deleting the canary. **131 → 134**.
+- `scripts/check_packaging.sh`: path guard before `rm -rf`; wheel filename must start with `layered_memory-<installed __version__>-`; throwaway venv uses the same interpreter that built the wheel; smoke that `version --oops` does not print the version string.
+- Coverage: cli/batch/__main__/__init__ 100%; only remaining miss is `service.py` 1214. Snapshot refreshed.
+
+### Stretch 21 (2026-12-05 ~05:10 Asia/Shanghai)
+- CLI: a trailing bare `--` is leftover input, so `-V --` and `version --` no longer short-circuit; argparse exits 2 and does not print the version. `-V -- version` still works. `open-details` help recommends `--token=VALUE`.
+- Tests: +3 in `tests/test_more_edges.py` — trailing `--` rejection, packaging realpath + TMPDIR project-tree / ancestor / symlink-trailing-slash guards, and leading-dash tickets via `--token=`. Hardened existing CLI/subprocess ticket calls to the attached form. **134 → 137**.
+- `scripts/check_packaging.sh`: guard uses `realpath` and the same `PY` as the wheel build; subsequent rm/mkdir use the validated path; smoke files live under the wheel dir.
+- Coverage: cli/batch/__main__/__init__ 100%; only remaining miss is service.py 1214. Snapshot refreshed.
+
+
+### Stretch 19 (2026-12-05 ~03:10 Asia/Shanghai)
+- CLI: `version` short-circuit no longer skips unknown parent flags or treats `--package-version=` / a missing value token (`--db --owner version`) as a version request. `-V` / `--package-version` after another subcommand fall through to argparse (exit 2). Negative values such as `--now -1 version` still work. `store_true` stays exact (`--package-version`, not `--package-version=false`).
+- Tests: +3 in `tests/test_more_edges.py` — reject unknown/malformed version argv, `pyproject.toml` `[project].version` matches `__version__`, `audit` opens a DB whose filename contains `?` and `#`. Helper cases cover `--`, unknown long options as values, `--help` / `--help=`, and empty `--db=`. **128 → 131**.
+- `scripts/check_packaging.sh` compares output to the installed package `__version__` instead of a hardcoded `0.4.0` regex.
+- Coverage: cli/batch/__main__/__init__ 100%; only remaining miss is `service.py` 1214. Snapshot refreshed.
+
+### Stretch 18 (2026-12-05 ~02:10 Asia/Shanghai)
+- CLI: `version` short-circuit now finds the subcommand after parent flags, so `layered-memory --db x.db version` (or other unused/partial `--owner`/`--session`/`--project`/`--now`) prints `layered-memory 0.4.0` and exits 0 instead of failing argparse required flags. `version --help` / `-h` still show usage and do not print the version string.
+- Tests: +4 in `tests/test_more_edges.py` (`VersionHelpAndMainTests`) covering help short-circuit, partial parent flags, `runpy.run_path` of `cli.py` `__main__`, and `_first_subcommand` helpers. **124 → 128**.
+- `scripts/check_packaging.sh` smokes `version --help` and unused `--db` + `version`.
+- Coverage: `cli.py` 100%; only remaining miss is `service.py` 1214. Snapshot refreshed.
+- Fixed a quoting typo in the new `check_packaging.sh` greps (caught by qwen4 plan-mode review); added locks for help-after-parent-flags, `--perm version` (not a version command), and `--db` alone.
+
+

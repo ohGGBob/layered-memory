@@ -1,0 +1,125 @@
+Review overnight layered-memory packaging. Constraints: service.py byte-identical to upstream; do not propose semantic fixes for documented footguns.
+Focus: (1) Is REVIEW-INDEX.md clear that local tree is canonical vs cloud Origin rewrites? (2) Is tests/test_session.py (mocked input REPL) a sound way to raise cli coverage without brittle UI snapshots?
+Reply with <=8 bullets: finding + severity (info/low/med). No code patches required unless a real test bug.
+--- REVIEW-INDEX excerpt ---
+# Morning reviewer index — layered memory (2026-12-05)
+
+**Canonical tree:** `/workspace/layered-memory`  
+**Not canonical:** any Cursor cloud / Origin rewrite of `MemoryService` (e.g. draft `tmp-8744c8a0a7aaa777`). If a cloud agent rewrote the service as JSON or a fresh SQLite from `DESIGN.md`, discard that rewrite; restore authentic `upstream/layered_memory.py` and the original 9 regression tests. **Local `service.py` must stay byte-identical to `upstream/layered_memory.py`.**
+
+## Quick start
+
+```bash
+cd /workspace/layered-memory
+cmp upstream/layered_memory.py src/layered_memory/service.py   # must be silent
+./run_tests.sh
+# or:
+.venv/bin/python -m unittest discover -s tests -v
+# optional coverage:
+RUN_COVERAGE=1 ./scripts/ci.sh
+```
+
+Last overnight count: **79 tests, 0 failures** (see `ACCEPTANCE-DRAFT.md`).
+
+## Where things live
+
+| Path | Role |
+| --- | --- |
+| `upstream/layered_memory.py` | User original (do not delete) |
+| `src/layered_memory/service.py` | ≡ upstream (characterization target) |
+| `src/layered_memory/cli.py` | Operator CLI + `session` REPL |
+| `src/layered_memory/batch.py` | Public-API JSONL import/export |
+| `tests/` | Original 9 + invariants + CLI/session + batch + durability + tickets |
+| `DESIGN.md` | Schema-v4 / ticket / decay design notes |
+| `REVIEW-QWEN.md` | Numbered findings + qwen passes (**do not renumber**) |
+| `PERMISSIONS.md` | Permission matrix |
+| `ACCEPTANCE-DRAFT.md` | Morning acceptance script |
+| `CHANGELOG.md` | Zip → overnight delta |
+| `NIGHTLOG.md` | Stretch-by-stretch log |
+| `coverage-report/` | HTML + `summary.txt` (kept name, not disposable `build/`) |
+| `examples/` | Walkthrough, footgun, batch roundtrip |
+
+## Characterization findings (do **not** “fix” overnight)
+
+Documented in `REVIEW-QWEN.md` / `ACCEPTANCE-DRAFT.md` §4:
+--- test_session excerpt ---
+"""Deterministic session REPL coverage via mocked input (no UI snapshots)."""
+
+from __future__ import annotations
+
+import json
+import tempfile
+import unittest
+from contextlib import redirect_stderr, redirect_stdout
+from io import StringIO
+from pathlib import Path
+from unittest import mock
+
+from layered_memory.cli import main
+
+
+class SessionReplTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.db = str(Path(self.temp.name) / "memory.db")
+        self.base = [
+            "--db", self.db, "--owner", "u", "--session", "s", "--project", "p",
+        ]
+        self.now = 100 * 86400
+
+    def seed(self):
+        out, err = StringIO(), StringIO()
+        with redirect_stdout(out), redirect_stderr(err):
+            code = main(self.base + [
+                "--now", str(self.now),
+                "record",
+                "--question", "meal",
+                "--answer", "猪脚饭",
+                "--source-key", "meal-sess",
+                "--summary", "猪脚饭",
+                "--field", "addr=road",
+                "--field", "note=alpha",
+            ])
+        self.assertEqual(code, 0, err.getvalue())
+        payload = json.loads(out.getvalue())
+        return (
+            payload["admission"]["memory_id"],
+            payload["admission"]["version"],
+            payload["point_id"],
+        )
+
+    def run_session(self, lines, *, now=None, expect=0):
+        now = self.now if now is None else now
+        # side_effect consumes lines then raises EOFError so REPL always exits.
+        queue: list = list(lines) + [EOFError()]
+        out, err = StringIO(), StringIO()
+        with mock.patch("builtins.input", side_effect=queue):
+            with redirect_stdout(out), redirect_stderr(err):
+                code = main(self.base + ["--now", str(now), "session"])
+        self.assertEqual(code, expect, err.getvalue() or out.getvalue())
+        return out.getvalue(), err.getvalue()
+
+    def _json_objects(self, text: str):
+        """Extract top-level JSON objects printed by the REPL (brace-balanced)."""
+        objs = []
+        i = 0
+        while i < len(text):
+            if text[i] != "{":
+                i += 1
+                continue
+            depth = 0
+            start = i
+            for j in range(i, len(text)):
+                if text[j] == "{":
+                    depth += 1
+                elif text[j] == "}":
+                    depth -= 1
+                    if depth == 0:
+                        objs.append(json.loads(text[start : j + 1]))
+                        i = j + 1
+                        break
+            else:
+                break
+        return objs
+

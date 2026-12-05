@@ -1,0 +1,10 @@
+Short review of layered-memory stretch 18 (CLI only). Do not edit files. Do not propose service.py semantic changes.
+
+Constraints: src/layered_memory/service.py must stay byte-identical to upstream/layered_memory.py. No publish.
+
+What changed this stretch:
+- _argv_requests_package_version / _first_subcommand in src/layered_memory/cli.py now treat the first positional after parent flags as the subcommand, so `layered-memory --db x.db version` prints the package version (exit 0) instead of failing on missing --owner/--session. `version --help` / `-h` still win and show usage (no version string).
+- tests/test_more_edges.py: VersionHelpAndMainTests (help short-circuit, partial parent flags, runpy.run_path of cli.py __main__).
+- scripts/check_packaging.sh also smokes version --help and unused --db + version.
+
+Please read those three files and reply with <=8 bullets: finding + severity (info/low/med). Focus on correctness of the short-circuit (help still wins; flags with values; --flag=value; unknown flags) and whether the tests actually lock the intended behavior. No patches unless you find a real test bug.

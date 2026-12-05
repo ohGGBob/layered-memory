@@ -1,0 +1,4 @@
+Warning: Node.js 24.22.1 can cause high temporary memory usage during shell safety checks. Upgrade to Node.js 26.12.1. Qwen Code will continue normally. See https://github.com/QwenLM/qwen-code/issues/15165
+Warning: Tool "run_shell_command" was not run: Plan mode could not determine whether this shell command is read-only, and no approval surface is available. The command was not run; Plan mode remains active.
+
+QWEN_EXIT:0

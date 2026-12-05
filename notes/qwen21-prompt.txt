@@ -1,0 +1,10 @@
+Short review of layered-memory stretch 21 (CLI / packaging / tests only). Do not edit files. Do not propose service.py semantic changes.
+
+Constraints: src/layered_memory/service.py must stay byte-identical to upstream/layered_memory.py. No publish.
+
+What changed this stretch:
+- src/layered_memory/cli.py: a trailing bare -- is kept in rest, so -V -- and version -- no longer short-circuit. They fall through to argparse, which exits 2 (required parent flags missing / leftover token) and does not print the version string. -V -- version still short-circuits. open-details help now recommends the attached form --token=VALUE.
+- tests/test_more_edges.py: +3 tests locking -V -- / version -- rejection, packaging realpath + TMPDIR project-tree / ancestor-of-root / symlink-with-trailing-slash guards, and that open-details --token=-x reaches the command (exit 1, values null) while --token -x is eaten by argparse (exit 2). Existing CLI/subprocess ticket tests now pass --token=VALUE so a token_urlsafe ticket that starts with - cannot flake.
+- scripts/check_packaging.sh: guard uses realpath (via $PY, same interpreter as the wheel build) and prints the validated absolute path; rm/mkdir/pip use that path, not the raw value. Smoke files live under the validated WHEEL_DIR instead of hardcoded /tmp/lm-packaging-* names.
+
+Please read those three files (and the two hardened test call sites in tests/test_cli.py and tests/test_subprocess_tickets.py) and reply with <=8 bullets: finding + severity (info/low/med). Focus on correctness of the trailing -- short-circuit, the realpath path guard, the TMPDIR fixtures, and the --token= lock. No patches unless you find a real test bug.

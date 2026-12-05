@@ -1,0 +1,41 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "layered-memory"
+version = "0.4.2"
+description = "Layered memory service with tickets, evidence, and staged decay (schema v4)."
+readme = "README.md"
+requires-python = ">=3.10"
+license = "MIT"
+authors = [{name = "ohGGBob"}]
+keywords = ["memory", "sqlite", "retention", "operator-cli"]
+classifiers = [
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+]
+
+[project.scripts]
+layered-memory = "layered_memory.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.unittest]
+# Discovered via: PYTHONPATH=src python -m unittest discover -s tests -v
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]
+testpaths = ["tests"]
+addopts = "-q"
+
+[project.urls]
+Documentation = "README.md"
+"Principles Paper" = "docs/PRINCIPLES.md"
+
+[tool.setuptools.package-data]
+layered_memory = ["py.typed"]

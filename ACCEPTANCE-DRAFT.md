@@ -1,0 +1,147 @@
+# 分层记忆 — 早间验收草稿（2026-12-05）
+
+> 内部草稿，不是发给用户的消息。第二十一班结束后刷新。
+
+## 1. 路径与身份
+
+| 项 | 值 |
+| --- | --- |
+| 本地树（**验收真源**） | `/workspace/layered-memory` |
+| 用户原件 | `upstream/`（勿删） |
+| 实现 | `src/layered_memory/service.py` — **已相对 upstream 分歧**（晨间 0.4.2 脚枪修复）；upstream SHA `9be6b577…`，service SHA `bb1306a9…` |
+| 包装 | `pyproject.toml`、`src/layered_memory/`（`cli.py`、`batch.py`、`py.typed`） |
+| 设计 / 审查 / 权限 / 索引 / 原理 | `DESIGN.md`、`REVIEW-QWEN.md`、`PERMISSIONS.md`、`REVIEW-INDEX.md`、`docs/PRINCIPLES.md` |
+| 变更摘要 | `CHANGELOG.md` |
+| 示例 | `examples/operator_walkthrough.sh`、`batch_roundtrip.sh`、`correct_summary_footgun.sh` |
+| 日志 | `NIGHTLOG.md` |
+| 覆盖率 | `coverage-report/` |
+
+**Cloud / Origin：**草稿 `tmp-8744c8a0a7aaa777`（agent `bc-c95bd224-…`）曾重写 MemoryService，随后已恢复原件（SHA-256 `9be6b577160eea93c81e575ce1316dbec7a9be92204cb9890b40a9eb8ac306bb`）与原 9 测，并移植本地套件（cloud run 5：79 OK）。**勿再把重写盖过本地**；本地仍是验收真源。事故保留在 `REVIEW-INDEX.md` 历史说明中。
+
+验收第一步：
+
+```bash
+# upstream 原件仍在；service 已故意分歧（permission / observed / confirm-expired）
+sha256sum upstream/layered_memory.py src/layered_memory/service.py
+# 期望：
+# 9be6b577160eea93c81e575ce1316dbec7a9be92204cb9890b40a9eb8ac306bb  upstream/...
+# bb1306a9c29a333ef9719a9de2963ac8df760a09e91a469b6cd4256b6989a4af  src/.../service.py
+bash scripts/check_morning.sh
+```
+
+## 2. 如何跑测试
+
+```bash
+cd /workspace/layered-memory
+bash scripts/check_morning.sh   # upstream intact + expected service divergence + tests + examples + snapshot + packaging
+./run_tests.sh
+# 或：
+.venv/bin/python -m unittest discover -s tests -v
+# 可选覆盖率：
+RUN_COVERAGE=1 ./scripts/ci.sh
+```
+
+当前计数：**142 tests, 0 failures, 0 errors**（晨间小时：`correct_summary`/`attest` 权限、`observed` 保留、`confirm` 拒过期字段；+1 attest 权限测试。包版本 **0.4.2**）。
+
+| 数量 | 文件 |
+| --- | --- |
+| 9 | `tests/test_layered_memory.py`（用户 zip 回归） |
+| 31 | `tests/test_invariants.py`（含晨间权限/observed/confirm-expired） |
+| 8 | `tests/test_cli.py` |
+| 6 | `tests/test_session.py`（session REPL，mock input） |
+| 9 | `tests/test_cli_edges.py`（含 L1 null summary / append@75d CLI JSON + footgun help lock） |
+| 5 | `tests/test_durability.py` |
+| 2 | `tests/test_field_ops.py` |
+| 2 | `tests/test_subprocess_tickets.py` |
+| 17 | `tests/test_batch.py`（import/export + gaps + miss branches + fuzz） |
+| 6 | `tests/test_api_edges.py` |
+| 7 | `tests/test_service_validation.py`（公开 API 校验/幂等） |
+| 9 | `tests/test_service_branches.py`（残留分支表征） |
+| 4 | `tests/test_concurrent_decay.py`（多句柄 decay 压力 / owner-global） |
+| 1 | `tests/test_stress_seeded.py`（seeded writer/search/decay storm） |
+| 2 | `tests/test_search_levels.py`（L1 摘要剥离 + append@75d） |
+| 1 | `tests/test_main_module.py`（`python -m layered_memory`） |
+| 22 | `tests/test_more_edges.py`（0.69/0.70 阈值、no-op observed、CLI/session 警告诚实性、version/-V、runpy `__main__`、audit 只读失败、bench 形状、version --help、不完整父级旗标后的 version、`cli.py` `__main__`、短接助手、未知/畸形旗标拒绝、pyproject 版本钉扎、audit 路径含 `?`/`#`、`version` 尾部参数拒绝、`--now` 负数启发式、packaging 临时目录防护、`-V --` / `version --` 拒绝、packaging realpath/TMPDIR 树防护、`--token=` 开头 `-` 的票） |
+
+## 3. 相对用户 zip 本夜改了什么
+
+**晨间已改记忆语义（0.4.2，用户授权）**：摘要权限检查、`observed` 保留、拒绝确认过期字段。`upstream/` 原件未动。
+
+**新增：** 包布局与 venv、设计/审查/索引文档、权限表、CLI（一次性命令 + `session` REPL）、JSONL import/export、表征测试、覆盖率报告、验收草稿、示例脚本、CI。
+
+**CLI 命令一览：** `version` `record` `search` `confirm` `permanent-read` `forget` `decay` `catalog` `open-details` `read-fields` `attest` `adopt` `erase-point` `classify` `append` `audit` `session` `correct-detail` `correct-summary` `import` `export`。
+
+`layered-memory version` 与父级 `-V` / `--package-version` 打印 `layered-memory <__version__>`（与 `pyproject.toml` `[project].version` 钉扎一致），退出 0，**不需要** `--db`/`--owner`/`--session`。只带其中一部分合法父级旗标（例如 `--db x.db version`，或 `--now -1` / `--now -0.5` / `--now -.5 version`）同样打印版本。`version --help` / `-h` 优先显示用法、不打印版本字符串。未知父级旗标（`--bogus version`）、`--package-version=值`、缺值的 `--db --owner version`、写在其他子命令后面的 `-V`/`--package-version`，以及 `version` 后的多余参数（`version --oops`、`version extra`、`-V extra`），不会短接，交给 argparse（通常退出 2）。`--now -1x` / 分开写的 `--now -1e5` 按 argparse 负数规则视为选项，不短接；附加形式 `--now=-1e5` 因 `float()` 可解析仍可短接。不要增加父级 `--version`（会与各子命令的记忆 version 冲突）。父级 `--help` 仍把 `--db`/`--owner`/`--session` 标成 required（argparse 展示限制）；实际 `version`/-V 会短接绕过。`audit` 的 SQLite `file:` URI 会百分号编码路径，文件名含 `?` / `#` 仍可只读打开。`scripts/check_packaging.sh` 在 `rm -rf` 前检查 `WHEEL_DIR`/`VENV_DIR`（必须在 `$TMPDIR`/`/tmp` 下且 basename 为 `lm-wheel` 或 `lm-wheel-*`），并用已安装 `__version__` 钉扎 wheel 文件名。
+
+**退出码：** 0 成功（含 `version` / `--help`）；1 目标未命中或操作未生效（如 version miss，JSON `version` 为 null）；2 参数/权限错误，或无法打开数据库（`audit` 只读失败时 stderr 含 `cannot open` / `read-only`）。
+
+## 4. 表征结论（已知行为，本夜未“修好”）
+
+见 `REVIEW-QWEN.md`。口头确认即可：
+
+1. 远期 `valid_from` 相对 `started` 衰减，可能永不生效甚至被 forget  
+2. `forget` 默认隐藏+tombstone、不擦文案；可选 `--erase-text`（0.4.2）  
+3. ~~`correct_summary`/`attest` 不检查摘要 permission / 省略 observed_at 清空~~ → **已修（0.4.2）**：需持有摘要 permission；省略 `observed_at` 保留已有 `observed`  
+4. ~~过期字段仍可 confirm~~ → **已修（0.4.2）**：过期字段 confirm 返回 `None`；`expires` 仍压过已钉住的 permanent（衰减仍可清）  
+5. 票据仍仅进程内；**过期会在查找时驱逐**（0.4.2）；跨进程 `open-details` 必失败 → 用 `read-fields` 或 `session`  
+6. `run_decay` 默认 owner 全局；可选 `--only-project`/`--only-session`（0.4.2）  
+7. 默认非 WAL；可库外 `PRAGMA journal_mode=WAL`  
+8. **`correct-summary` CLI**：省略 `--observed-at` 时警告“preserves existing observed”；示例 `examples/correct_summary_footgun.sh` 现演示权限拒绝 + observed 保留  
+9. 真跨进程：`catalog` 票无法在另一进程 `open-details --token` 兑现；请用 `--token=VALUE` 附着写法，避免票以 `-` 开头被 argparse 吃掉  
+10. Export 已用 `get_memory`：summary-live 即可导出；仅权限/过期/作用域不可见时仍报 `not_visible_via_public_api`
+11. **检索 L1 命中会把 `Hit.summary` 置 `None`**（仍有 memory_id/score）；弱相关 + 老化 retention 可触发（`tests/test_search_levels.py`）
+12. **`append_details` 在 `started+75d` 起返回 `None`**，但摘要 `search` 在 90d 前仍可能命中
+
+## 5. CLI 速查
+
+```bash
+DB=/tmp/lm-accept.db; rm -f "$DB"; NOW=8640000
+.venv/bin/layered-memory --db "$DB" --owner u --session s --project p --now $NOW \
+  record --question meal --answer '猪脚饭' --source-key meal --summary '猪脚饭' --field address=新港西路
+# 记下 memory_id / version 后：
+.venv/bin/layered-memory --db "$DB" --owner u --session s --project p --now $NOW \
+  read-fields <mid> --version 1 --field address --query 猪脚饭
+.venv/bin/layered-memory --db "$DB" --owner u --session s --project p --now $NOW \
+  classify <mid> --version 1 --field address=新港西路 --field phone=1
+.venv/bin/layered-memory --db "$DB" --owner u --session s --project p --now $NOW \
+  append <mid> --version 1 --field phone=1
+.venv/bin/layered-memory --db "$DB" --owner u --session s --project p --now $NOW \
+  audit --memory-id <mid>
+.venv/bin/layered-memory --db "$DB" --owner u --session s --project p --now $NOW session
+# lm> catalog <mid> --version 1
+# lm> open --field address
+# lm> quit
+# batch:
+.venv/bin/layered-memory --db "$DB" --owner u --session s --project p --now $NOW \
+  export --query 猪脚饭 -o /tmp/out.jsonl
+.venv/bin/layered-memory --db "$DB" --owner u --session s --project p --now $NOW \
+  import /tmp/ops.jsonl
+```
+
+或直接：`examples/run_all.sh`（三例合一）、`examples/operator_walkthrough.sh`、`examples/correct_summary_footgun.sh`、`examples/batch_roundtrip.sh`；`RUN_EXAMPLES=1 ./scripts/ci.sh`。包装冒烟：`bash scripts/check_packaging.sh`（已接入 `check_morning.sh`；CI 用 `RUN_PACKAGING=1`）。`examples/bench_record_search_decay.py` 不进 `run_all.sh`。
+
+`--now` / `--db` / `--owner` / `--perm` **必须写在子命令之前**。任意 `--perm` 会替换默认完整权限集。
+
+## 5b. 覆盖率（第十班）
+
+- `service.py` **~99%**（余 1：decay stage-60 空字段 break，单线程不可达），`batch.py` **100%**，`cli.py` ~99%，合计 **~99%**
+- 无 `.venv` 快照：`/workspace/layered-memory-morning-snapshot`（`SNAPSHOT.md`）
+- Session REPL 已用 mock `input` 覆盖主要命令与错误路径
+- `--all-owner` 无匹配 `--query` 且无永久字段 → `not_visible_via_public_api`（含 `hint`）
+- 详见 `coverage-report/summary.txt` 与 `coverage-report/NOTES.md`
+
+## 6. 剩余风险与下一班 / cloud agent
+
+- 公开 GitHub 发布须用户显式授权；勿删 `upstream/`、勿 Web/Bot；勿把 Token Plan key 写进仓库或 raw 脚本。
+- 原理说明：`docs/PRINCIPLES.md`。  
+- 勿在无明确同意前改 `service.py` 语义问题；勿把 cloud 重写的 service 盖过本地原件。  
+- 若产品要求再收紧 audit 的 scope/perm（当前刻意 raw）。batch 可见性规则已表征并文档化。  
+- 继续工作到约 07:00 Asia/Shanghai；不要从本 track 通知用户。
+
+## 7. 建议验收口述顺序
+
+1. `bash scripts/check_morning.sh`（或分步：`cmp` / `./run_tests.sh` / `examples/run_all.sh`）  
+2. `./run_tests.sh` → **137 OK**  
+3. 翻 `REVIEW-INDEX.md` + `REVIEW-QWEN.md` 严重项  
+4. 跑 §5 或 `examples/operator_walkthrough.sh` / `batch_roundtrip.sh`  
+5. 决定表征项哪些立项修改、哪些仅文档化  

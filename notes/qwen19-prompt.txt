@@ -1,0 +1,10 @@
+Short review of layered-memory stretch 19 (CLI / packaging / tests only). Do not edit files. Do not propose service.py semantic changes.
+
+Constraints: src/layered_memory/service.py must stay byte-identical to upstream/layered_memory.py. No publish.
+
+What changed this stretch:
+- Version short-circuit in src/layered_memory/cli.py is stricter: _scan_parent_argv / _looks_like_option. Unknown parent flags are not skipped. --package-version=value does not short-circuit (store_true). A value flag does not consume the next option (--db --owner version falls through to argparse, exit 2). -V/--package-version after another subcommand (record --package-version) also fall through. --now -1 version still works. Help still wins. Exact -V / --package-version and unused legal parent flags before version still print the package version.
+- tests/test_more_edges.py: new/updated VersionHelpAndMainTests plus audit path with ? and # in the filename, and pyproject [project].version vs __version__.
+- scripts/check_packaging.sh derives the expected version string from the installed package __version__ instead of hardcoding 0.4.0.
+
+Please read those three files (and pyproject.toml / __init__.py if needed for the version pin) and reply with <=8 bullets: finding + severity (info/low/med). Focus on correctness of the tighter short-circuit and whether the tests lock it. No patches unless you find a real test bug.

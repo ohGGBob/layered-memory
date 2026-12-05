@@ -1,0 +1,1310 @@
+"""Small local CLI for the layered memory service.
+
+This is a maintenance tool for a trusted operator. Access and permissions
+are taken from flags, not from an untrusted client payload.
+
+Tickets live only inside a ``MemoryService`` instance. One-shot shells
+should prefer ``read-fields`` or the interactive ``session`` command when
+walking catalog → open-details.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import re
+import shlex
+import sqlite3
+import sys
+from pathlib import Path
+from typing import Any
+from urllib.parse import quote
+
+from layered_memory import __version__
+from layered_memory.service import (
+    Access,
+    Detail,
+    Draft,
+    MemoryService,
+)
+from layered_memory.batch import export_memories, import_jsonl, write_jsonl
+
+
+DEFAULT_PERMS = (
+    "conversation:read",
+    "conversation:write",
+    "conversation:erase",
+    "memory:write",
+    "memory:manage_fields",
+    "memory:confirm",
+    "memory:read_pinned",
+    "memory:forget",
+    "memory:decay_owner",
+    "memory:evidence",
+    "memory:attest",
+)
+
+
+def _parse_field(item: str) -> tuple[str, str]:
+    if "=" not in item:
+        raise ValueError(f"field must be key=value, got {item!r}")
+    key, value = item.split("=", 1)
+    if not key:
+        raise ValueError(f"field key is empty in {item!r}")
+    return key, value
+
+
+def _details_from_items(items: list[str]) -> tuple[Detail, ...]:
+    return tuple(Detail(key, key, value) for key, value in (_parse_field(i) for i in items))
+
+
+def _access(ns: argparse.Namespace) -> Access:
+    perms = tuple(ns.perm) if ns.perm else DEFAULT_PERMS
+    return Access(ns.owner, ns.session, ns.project, frozenset(perms))
+
+
+def _service(ns: argparse.Namespace) -> MemoryService:
+    return MemoryService(ns.db)
+
+
+def _print(data: Any) -> None:
+    json.dump(data, sys.stdout, ensure_ascii=False, indent=2)
+    sys.stdout.write("\n")
+
+
+def _print_package_version() -> None:
+    print(f"layered-memory {__version__}")
+
+
+# Parent flags that take a value. Used to find the subcommand token
+# even when the operator passed unused --db/--owner/--session before `version`.
+_PARENT_VALUE_FLAGS = frozenset({
+    "--db", "--owner", "--session", "--project", "--perm", "--now",
+})
+_PARENT_SWITCHES = frozenset({
+    "-h", "--help", "-V", "--package-version",
+})
+
+
+# argparse's optional-or-negative-number rule (argparse._negative_number_matcher).
+_NEGATIVE_NUMBER = re.compile(r"^-\d+$|^-\d*\.\d+$")
+
+
+def _looks_like_option(token: str) -> bool:
+    """True for a flag, not a negative number such as -1 or -0.5.
+
+    Matches argparse: only ``-N``, ``-.N``, or ``-N.N`` literals are values.
+    Tokens such as ``-1x`` or ``-1e5`` are treated as options.
+    """
+    if token == "--":
+        return True
+    if not token.startswith("-") or token == "-":
+        return False
+    name = token.partition("=")[0]
+    if name in _PARENT_VALUE_FLAGS or name in _PARENT_SWITCHES:
+        return True
+    if token.startswith("--"):
+        return True
+    return _NEGATIVE_NUMBER.fullmatch(token) is None
+
+
+def _is_now_value(token: str) -> bool:
+    """True if token is accepted by argparse's ``--now`` ``type=float``."""
+    try:
+        float(token)
+        return True
+    except ValueError:
+        return False
+
+
+def _scan_parent_argv(argv: list[str]) -> tuple[str | None, bool, bool, list[str]]:
+    """Split a parent-options prefix.
+
+    Returns (subcommand, version_flag_in_prefix, malformed_prefix, rest).
+    `rest` is any tokens after the first positional (or after `--` plus
+    the following token). A trailing bare `--` is left in `rest` (not
+    treated as an empty remainder) so `-V --` falls through. A prefix
+    is malformed on an unknown flag, a
+    store_true flag with `--flag=value`, a value flag whose next token is
+    missing or itself an option, or a `--now` value that `float()` rejects.
+    Negative numbers matching argparse (e.g. `--now -1`, `--now -0.5`)
+    are values; `-1x` / `-1e5` are not.
+    """
+    i = 0
+    n = len(argv)
+    saw_version_flag = False
+    while i < n:
+        a = argv[i]
+        if a == "--":
+            if i + 1 < n:
+                return (argv[i + 1], saw_version_flag, False, argv[i + 2 :])
+            # Trailing bare "--" is leftover input. Keep it in rest so
+            # "-V --" does not short-circuit; argparse exits 2.
+            return (None, saw_version_flag, False, ["--"])
+        if a.startswith("-"):
+            name, eq, val = a.partition("=")
+            if name in {"-V", "--package-version"}:
+                if eq:
+                    return (None, False, True, [])
+                saw_version_flag = True
+                i += 1
+                continue
+            if name in _PARENT_SWITCHES:
+                if eq:
+                    return (None, False, True, [])
+                i += 1
+                continue
+            if name in _PARENT_VALUE_FLAGS:
+                if eq:
+                    if val == "" or (name == "--now" and not _is_now_value(val)):
+                        return (None, False, True, [])
+                    i += 1
+                    continue
+                if i + 1 >= n or _looks_like_option(argv[i + 1]):
+                    return (None, False, True, [])
+                if name == "--now" and not _is_now_value(argv[i + 1]):
+                    return (None, False, True, [])
+                i += 2
+                continue
+            return (None, False, True, [])
+        return (a, saw_version_flag, False, argv[i + 1 :])
+    return (None, saw_version_flag, False, [])
+
+
+def _first_subcommand(argv: list[str]) -> str | None:
+    """First positional token after a well-formed parent-options prefix."""
+    sub, _flag, malformed, _rest = _scan_parent_argv(argv)
+    return None if malformed else sub
+
+
+def _argv_requests_package_version(argv: list[str]) -> bool:
+    """True for -V/--package-version or a `version` subcommand.
+
+    `--help`/`-h` wins so `layered-memory version --help` still shows usage.
+    Parent --db/--owner/--session are not required. Passing a subset of them
+    before `version` still prints the package version (they are unused).
+
+    Only exact `-V` / `--package-version` in the parent prefix short-circuit
+    (not `--package-version=...`, and not after another subcommand). Unknown
+    or malformed parent flags fall through to argparse.
+
+    Trailing tokens after `version` (e.g. `version --oops`) or a version
+    flag followed by a non-version positional (`-V extra`) also fall
+    through, matching argparse. A trailing bare `--` after a version
+    flag (`-V --`) or after the subcommand (`version --`) is leftover
+    input and falls through; argparse then exits 2 (required parent
+    flags are absent, or the extra token is rejected).
+    """
+    if any(a == "-h" or a == "--help" or a.startswith("--help=") for a in argv):
+        return False
+    sub, saw_version_flag, malformed, rest = _scan_parent_argv(argv)
+    if malformed or rest:
+        return False
+    if saw_version_flag:
+        return sub is None or sub == "version"
+    return sub == "version"
+
+
+def _correct_summary_payload(
+    version: int | None,
+    requested_version: int,
+    observed_at: float | None,
+) -> dict[str, Any]:
+    """JSON body for correct-summary. Note observed preservation.
+
+    Omitting observed_at preserves any existing observation. Pass
+    --observed-at explicitly to replace it. A no-op (returned version
+    equals the requested version) also leaves observed unchanged.
+    """
+    payload: dict[str, Any] = {
+        "version": version,
+        "observed_at_omitted": observed_at is None,
+    }
+    if observed_at is None:
+        if version is not None and version != requested_version:
+            payload["warning"] = (
+                "observed_at omitted: service preserves existing observed "
+                "(pass --observed-at to replace it)"
+            )
+        else:
+            payload["warning"] = (
+                "observed_at omitted: call is a no-op; service leaves observed unchanged"
+            )
+    return payload
+
+
+def _hit_dict(hit) -> dict[str, Any]:
+    return {
+        "memory_id": hit.memory_id,
+        "version": hit.version,
+        "level": getattr(hit, "level", None),
+        "score": getattr(hit, "score", None),
+        "summary": hit.summary,
+        "permanent": hit.permanent,
+    }
+
+
+def _search_dict(search) -> dict[str, Any]:
+    return {
+        "point_ids": list(search.point_ids),
+        "hits": [_hit_dict(hit) for hit in search.hits],
+        "constraints": [
+            {
+                "memory_id": hit.memory_id,
+                "version": hit.version,
+                "summary": hit.summary,
+                "permanent": hit.permanent,
+            }
+            for hit in search.constraints
+        ],
+    }
+
+
+def cmd_record(ns: argparse.Namespace) -> int:
+    svc = _service(ns)
+    access = _access(ns)
+    point_id = svc.record_point(
+        access, ns.question, ns.answer, source_key=ns.source_key, now=ns.now
+    )
+    result: dict[str, Any] = {"point_id": point_id}
+    if ns.summary:
+        admission = svc.consolidate(
+            access,
+            point_id,
+            Draft(
+                ns.summary,
+                ns.fact_key or ns.source_key,
+                scope=ns.scope,
+                kind=ns.kind,
+                canonical_key=ns.canonical_key,
+                details=_details_from_items(ns.field),
+            ),
+            admission_score=ns.admission_score,
+            now=ns.now,
+        )
+        result["admission"] = {
+            "status": admission.status,
+            "memory_id": admission.memory_id,
+            "version": admission.version,
+            "pending_details": list(admission.pending_details),
+        }
+    _print(result)
+    return 0
+
+
+def cmd_search(ns: argparse.Namespace) -> int:
+    result = _service(ns).search(
+        _access(ns), ns.query, limit=ns.limit, now=ns.now
+    )
+    _print(_search_dict(result))
+    return 0
+
+
+def cmd_confirm(ns: argparse.Namespace) -> int:
+    version = _service(ns).confirm_memory(
+        _access(ns),
+        ns.memory_id,
+        ns.version,
+        include_summary=not ns.fields_only,
+        field_keys=tuple(ns.field),
+        now=ns.now,
+    )
+    _print({"version": version})
+    return 0 if version is not None else 1
+
+
+def cmd_permanent_read(ns: argparse.Namespace) -> int:
+    values = _service(ns).read_permanent_details(
+        _access(ns),
+        ns.memory_id,
+        ns.version,
+        list(ns.field),
+        now=ns.now,
+    )
+    _print({"values": values})
+    return 0 if values is not None else 1
+
+
+def cmd_forget(ns: argparse.Namespace) -> int:
+    erase_text = bool(getattr(ns, "erase_text", False))
+    ok = _service(ns).forget_memory(
+        _access(ns), ns.memory_id, now=ns.now, erase_text=erase_text
+    )
+    _print({"forgotten": ok, "erase_text": erase_text})
+    return 0 if ok else 1
+
+
+def cmd_decay(ns: argparse.Namespace) -> int:
+    actions = _service(ns).run_decay(
+        _access(ns),
+        now=ns.now,
+        project=getattr(ns, "only_project", None),
+        session=getattr(ns, "only_session", None),
+    )
+    _print({
+        "actions": [
+            {
+                "memory_id": memory_id,
+                "action": action,
+                "target": target,
+                "key": key,
+            }
+            for memory_id, action, target, key in actions
+        ]
+    })
+    return 0
+
+
+def cmd_catalog(ns: argparse.Namespace) -> int:
+    result = _service(ns).field_catalog(
+        _access(ns),
+        ns.query,
+        ns.memory_id,
+        ns.version,
+        max_depth=ns.max_depth,
+        now=ns.now,
+    )
+    if result is None:
+        _print({"token": None, "search": None})
+        return 1
+    search, token = result
+    _print({"token": token, "search": _search_dict(search)})
+    return 0
+
+
+def cmd_open_details(ns: argparse.Namespace) -> int:
+    values = _service(ns).open_details(
+        _access(ns), ns.token, list(ns.field), now=ns.now
+    )
+    _print({"values": values})
+    return 0 if values is not None else 1
+
+
+def cmd_read_fields(ns: argparse.Namespace) -> int:
+    """Catalog and open non-permanent fields in one process."""
+    svc = _service(ns)
+    access = _access(ns)
+    result = svc.field_catalog(
+        access,
+        ns.query,
+        ns.memory_id,
+        ns.version,
+        max_depth=ns.max_depth,
+        now=ns.now,
+    )
+    if result is None:
+        _print({"token": None, "values": None})
+        return 1
+    _search, token = result
+    values = svc.open_details(access, token, list(ns.field), now=ns.now)
+    _print({"token": token, "values": values})
+    return 0 if values is not None else 1
+
+
+def cmd_attest(ns: argparse.Namespace) -> int:
+    ok = _service(ns).attest(
+        _access(ns),
+        ns.memory_id,
+        ns.version,
+        evidence_key=ns.evidence_key,
+        observed_at=ns.observed_at,
+        now=ns.now,
+    )
+    _print({"attested": ok})
+    return 0 if ok else 1
+
+
+def cmd_adopt(ns: argparse.Namespace) -> int:
+    ok = _service(ns).record_adoption(
+        _access(ns),
+        ns.memory_id,
+        ns.version,
+        ns.point_id,
+        now=ns.now,
+    )
+    _print({"adopted": ok})
+    return 0 if ok else 1
+
+
+def cmd_erase_point(ns: argparse.Namespace) -> int:
+    ok = _service(ns).erase_point_text(
+        _access(ns), ns.point_id, now=ns.now
+    )
+    _print({"erased": ok})
+    return 0 if ok else 1
+
+
+def cmd_correct_detail(ns: argparse.Namespace) -> int:
+    """Rewrite one live field value.
+
+    Needs memory:write + memory:manage_fields. Permanent fields also need
+    memory:confirm (and memory:read_pinned if the summary is no longer live).
+    """
+    version = _service(ns).correct_detail(
+        _access(ns),
+        ns.memory_id,
+        ns.version,
+        ns.key,
+        ns.value,
+        now=ns.now,
+    )
+    _print({"version": version})
+    return 0 if version is not None else 1
+
+
+def cmd_correct_summary(ns: argparse.Namespace) -> int:
+    """Rewrite a memory summary.
+
+    Semantics:
+    - Requires memory:write **and** holding the summary's permission string
+      when one is set (permanent summaries also need memory:confirm).
+    - Omitting --observed-at preserves any existing observed value. Pass
+      --observed-at explicitly to replace it. Unchanged text is a no-op
+      (no version bump, observed untouched).
+    - Constraints reject --observed-at.
+    """
+    observed_at = ns.observed_at
+    version = _service(ns).correct_summary(
+        _access(ns),
+        ns.memory_id,
+        ns.version,
+        ns.summary,
+        observed_at=observed_at,
+        now=ns.now,
+    )
+    _print(_correct_summary_payload(version, ns.version, observed_at))
+    return 0 if version is not None else 1
+
+
+
+def cmd_export(ns: argparse.Namespace) -> int:
+    """Export memories via public APIs (optional raw-audit id discovery)."""
+    svc = _service(ns)
+    access = _access(ns)
+    rows = export_memories(
+        svc,
+        access,
+        memory_ids=ns.memory_id or None,
+        query=ns.query,
+        all_owner=ns.all_owner,
+        now=ns.now,
+        include_details=not ns.summaries_only,
+        field_keys=ns.field or (),
+    )
+    if ns.output:
+        count = write_jsonl(ns.output, rows)
+        _print({"written": count, "path": str(ns.output)})
+    else:
+        for row in rows:
+            _print(row)
+    return 0
+
+
+def cmd_import(ns: argparse.Namespace) -> int:
+    """Replay JSONL ops through MemoryService. Stops on first bad row by default."""
+    svc = _service(ns)
+    access = _access(ns)
+    path = Path(ns.file)
+    with path.open("r", encoding="utf-8") as handle:
+        results = import_jsonl(
+            svc,
+            access,
+            handle,
+            now=ns.now,
+            stop_on_error=not ns.continue_on_error,
+        )
+    errors = [row for row in results if "error" in row]
+    _print({"results": results, "errors": len(errors), "ok": len(results) - len(errors)})
+    if errors and not ns.continue_on_error:
+        return 1
+    return 0 if not errors else 1
+
+
+
+def cmd_classify(ns: argparse.Namespace) -> int:
+    result = _service(ns).classify_details(
+        _access(ns),
+        ns.memory_id,
+        ns.version,
+        _details_from_items(ns.field),
+        now=ns.now,
+    )
+    _print({"classification": result})
+    return 0 if result is not None else 1
+
+
+def cmd_append(ns: argparse.Namespace) -> int:
+    version = _service(ns).append_details(
+        _access(ns),
+        ns.memory_id,
+        ns.version,
+        _details_from_items(ns.field),
+        now=ns.now,
+    )
+    _print({"version": version})
+    return 0 if version is not None else 1
+
+
+def _audit_connect(path: Path) -> sqlite3.Connection:
+    # Percent-encode the path so ?, #, etc. cannot break the URI.
+    resolved = Path(path).resolve().as_posix()
+    db = sqlite3.connect(f"file:{quote(resolved, safe='/')}?mode=ro", uri=True)
+    db.row_factory = sqlite3.Row
+    return db
+
+
+def _audit_memory(db: sqlite3.Connection, access: Access, memory_id: str) -> dict[str, Any] | None:
+    memory = db.execute(
+        "SELECT * FROM memories WHERE id = ?", (memory_id,)
+    ).fetchone()
+    if memory is None or memory["owner"] != access.owner:
+        return None
+    fields = [
+        {
+            "key": row["key"],
+            "label": row["label"],
+            "value": row["value"],
+            "depth": row["depth"],
+            "permission": row["permission"],
+            "expires": row["expires"],
+            "permanent": bool(row["permanent"]),
+            "deleted": row["deleted"],
+        }
+        for row in db.execute(
+            "SELECT * FROM fields WHERE memory_id = ? ORDER BY depth, key",
+            (memory_id,),
+        )
+    ]
+    attestations = [
+        {
+            "revision": row["revision"],
+            "evidence_hash": row["evidence_hash"],
+            "observed": row["observed"],
+            "recorded": row["recorded"],
+        }
+        for row in db.execute(
+            """SELECT * FROM attestations
+               WHERE memory_id = ?
+               ORDER BY revision, recorded, evidence_hash""",
+            (memory_id,),
+        )
+    ]
+    membership = [
+        int(row["point_id"])
+        for row in db.execute(
+            "SELECT point_id FROM membership WHERE memory_id = ? ORDER BY point_id",
+            (memory_id,),
+        )
+    ]
+    adopted = [
+        {
+            "point_id": int(row["point_id"]),
+            "revision": row["revision"],
+            "recorded": row["recorded"],
+        }
+        for row in db.execute(
+            "SELECT * FROM adopted WHERE memory_id = ? ORDER BY point_id, revision",
+            (memory_id,),
+        )
+    ]
+    retention = [
+        {"stage": row["stage"], "executed": row["executed"]}
+        for row in db.execute(
+            "SELECT stage, executed FROM retention_jobs WHERE memory_id = ? ORDER BY stage",
+            (memory_id,),
+        )
+    ]
+    return {
+        "memory": {
+            "id": memory["id"],
+            "owner": memory["owner"],
+            "scope": memory["scope"],
+            "scope_ref": memory["scope_ref"],
+            "session_project": memory["session_project"],
+            "kind": memory["kind"],
+            "summary": memory["summary"],
+            "permission": memory["permission"],
+            "fact_key": memory["fact_key"],
+            "canonical_key": memory["canonical_key"],
+            "expires": memory["expires"],
+            "valid_from": memory["valid_from"],
+            "valid_to": memory["valid_to"],
+            "started": memory["started"],
+            "observed": memory["observed"],
+            "permanent": bool(memory["permanent"]),
+            "forgotten": bool(memory["forgotten"]),
+            "version": memory["version"],
+            "revision": memory["revision"],
+            "summary_revision": memory["summary_revision"],
+            "confirmed_at": memory["confirmed_at"],
+            "confirmed_seq": memory["confirmed_seq"],
+        },
+        "fields": fields,
+        "attestations": attestations,
+        "membership_point_ids": membership,
+        "adopted": adopted,
+        "retention_jobs": retention,
+    }
+
+
+def _audit_point(db: sqlite3.Connection, access: Access, point_id: int) -> dict[str, Any] | None:
+    point = db.execute("SELECT * FROM points WHERE id = ?", (point_id,)).fetchone()
+    if point is None or point["owner"] != access.owner:
+        return None
+    if (
+        point["session"] != access.session
+        or point["project"] != (access.project or "")
+    ):
+        # Still show owner-owned points, but mark location mismatch.
+        location_match = False
+    else:
+        location_match = True
+    tombstone = db.execute(
+        "SELECT forgotten_at FROM tombstones WHERE source_hash = ?",
+        (point["source_hash"],),
+    ).fetchone()
+    membership = db.execute(
+        "SELECT memory_id FROM membership WHERE point_id = ?",
+        (point_id,),
+    ).fetchone()
+    adopted_by = [
+        {
+            "memory_id": row["memory_id"],
+            "revision": row["revision"],
+            "recorded": row["recorded"],
+        }
+        for row in db.execute(
+            "SELECT memory_id, revision, recorded FROM adopted WHERE point_id = ?",
+            (point_id,),
+        )
+    ]
+    return {
+        "point": {
+            "id": int(point["id"]),
+            "owner": point["owner"],
+            "session": point["session"],
+            "project": point["project"],
+            "source_hash": point["source_hash"],
+            "question": point["question"],
+            "answer": point["answer"],
+            "created": point["created"],
+            "hidden": bool(point["hidden"]),
+            "location_match": location_match,
+        },
+        "tombstone": None
+        if tombstone is None
+        else {"forgotten_at": tombstone["forgotten_at"]},
+        "membership_memory_id": None if membership is None else membership["memory_id"],
+        "adopted_by": adopted_by,
+    }
+
+
+def cmd_audit(ns: argparse.Namespace) -> int:
+    """Read-only SQLite audit; does not construct tickets or write.
+
+    This is an operator/raw view: it filters by Access.owner only and does
+    not re-check permissions or scope. Hidden point text and forgotten
+    rows remain visible here.
+    """
+    if not ns.memory_id and ns.point_id is None:
+        raise ValueError("audit requires --memory-id and/or --point-id")
+    access = _access(ns)
+    try:
+        db = _audit_connect(ns.db)
+    except sqlite3.Error as exc:
+        print(f"error: cannot open database read-only: {exc}", file=sys.stderr)
+        return 2
+    try:
+        payload: dict[str, Any] = {
+            "owner": access.owner,
+            "raw_owner_audit": True,
+        }
+        if ns.memory_id:
+            memory = _audit_memory(db, access, ns.memory_id)
+            if memory is None:
+                _print({"memory": None, "point": None})
+                return 1
+            payload["memory"] = memory
+        if ns.point_id is not None:
+            point = _audit_point(db, access, ns.point_id)
+            if point is None:
+                payload["point"] = None
+                _print(payload)
+                return 1
+            payload["point"] = point
+        _print(payload)
+        return 0
+    finally:
+        db.close()
+
+
+SESSION_HELP = """\
+session commands (same MemoryService / ticket map):
+  help
+  search <query>   # L1 hits: summary may be null
+  catalog <memory_id> --version N [--query Q] [--max-depth D]
+  open <token> --field key [--field key...]
+  read-fields <memory_id> --version N --field key... [--query Q]
+  classify <memory_id> --version N --field key=value...
+  correct-detail <memory_id> --version N --key K --value V
+  correct-summary <memory_id> --version N --summary TEXT [--observed-at T]
+      # requires summary permission when set; omit observed_at => preserves observed
+  append <memory_id> --version N --field key=value...  # fails at started+75d
+  attest <memory_id> --version N --evidence-key K --observed-at T
+      # requires summary permission when set
+  adopt <memory_id> --version N --point-id N
+  audit --memory-id ID | --point-id N   # owner-level RAW read; bypasses --perm/scope
+  # one-shot import/export are separate subcommands (not inside session)
+  confirm <memory_id> --version N [--field key] [--fields-only]
+      # expired fields are rejected (null version); still-live fields may be pinned
+  forget <memory_id> [--erase-text]  # default leaves text; --erase-text needs conversation:erase
+  quit / exit
+Global flags from the outer invocation (--db/--owner/--session/--project/--perm/--now) apply.
+"""
+
+
+def cmd_session(ns: argparse.Namespace) -> int:
+    """Interactive REPL that keeps one MemoryService (and its tickets) alive."""
+    svc = _service(ns)
+    access = _access(ns)
+    last_token: str | None = None
+    out = sys.stdout
+    err = sys.stderr
+    print("layered-memory session  (type 'help' or 'quit')", file=out)
+    while True:
+        try:
+            line = input("lm> ").strip()
+        except EOFError:
+            print(file=out)
+            break
+        except KeyboardInterrupt:
+            print(file=out)
+            break
+        if not line:
+            continue
+        if line in {"quit", "exit"}:
+            break
+        if line == "help":
+            print(SESSION_HELP, end="", file=out)
+            continue
+        try:
+            args = shlex.split(line)
+        except ValueError as exc:
+            print(f"error: {exc}", file=err)
+            continue
+        cmd = args[0]
+        rest = args[1:]
+        try:
+            if cmd == "search":
+                if not rest:
+                    raise ValueError("usage: search <query>")
+                result = svc.search(access, rest[0], now=ns.now)
+                _print(_search_dict(result))
+            elif cmd == "catalog":
+                parser = argparse.ArgumentParser(prog="catalog", add_help=False)
+                parser.add_argument("memory_id")
+                parser.add_argument("--version", required=True, type=int)
+                parser.add_argument("--query", default="")
+                parser.add_argument("--max-depth", type=int, default=1)
+                sub = parser.parse_args(rest)
+                result = svc.field_catalog(
+                    access, sub.query, sub.memory_id, sub.version,
+                    max_depth=sub.max_depth, now=ns.now,
+                )
+                if result is None:
+                    _print({"token": None, "search": None})
+                else:
+                    search, token = result
+                    last_token = token
+                    _print({"token": token, "search": _search_dict(search)})
+            elif cmd == "open":
+                parser = argparse.ArgumentParser(prog="open", add_help=False)
+                parser.add_argument("token", nargs="?", default=None)
+                parser.add_argument("--field", action="append", required=True)
+                sub = parser.parse_args(rest)
+                token = sub.token or last_token
+                if not token:
+                    raise ValueError("usage: open [token] --field key (token defaults to last catalog)")
+                values = svc.open_details(access, token, list(sub.field), now=ns.now)
+                _print({"values": values})
+            elif cmd == "read-fields":
+                parser = argparse.ArgumentParser(prog="read-fields", add_help=False)
+                parser.add_argument("memory_id")
+                parser.add_argument("--version", required=True, type=int)
+                parser.add_argument("--field", action="append", required=True)
+                parser.add_argument("--query", default="")
+                parser.add_argument("--max-depth", type=int, default=1)
+                sub = parser.parse_args(rest)
+                result = svc.field_catalog(
+                    access, sub.query, sub.memory_id, sub.version,
+                    max_depth=sub.max_depth, now=ns.now,
+                )
+                if result is None:
+                    _print({"token": None, "values": None})
+                else:
+                    _search, token = result
+                    last_token = token
+                    values = svc.open_details(access, token, list(sub.field), now=ns.now)
+                    _print({"token": token, "values": values})
+
+            elif cmd in {"correct-detail", "correct_detail"}:
+                parser = argparse.ArgumentParser(prog="correct-detail", add_help=False)
+                parser.add_argument("memory_id")
+                parser.add_argument("--version", required=True, type=int)
+                parser.add_argument("--key", required=True)
+                parser.add_argument("--value", required=True)
+                sub = parser.parse_args(rest)
+                version = svc.correct_detail(
+                    access, sub.memory_id, sub.version, sub.key, sub.value, now=ns.now
+                )
+                _print({"version": version})
+            elif cmd in {"correct-summary", "correct_summary"}:
+                parser = argparse.ArgumentParser(prog="correct-summary", add_help=False)
+                parser.add_argument("memory_id")
+                parser.add_argument("--version", required=True, type=int)
+                parser.add_argument("--summary", required=True)
+                parser.add_argument("--observed-at", type=float, default=None)
+                sub = parser.parse_args(rest)
+                version = svc.correct_summary(
+                    access, sub.memory_id, sub.version, sub.summary,
+                    observed_at=sub.observed_at, now=ns.now,
+                )
+                _print(_correct_summary_payload(version, sub.version, sub.observed_at))
+            elif cmd == "classify":
+                parser = argparse.ArgumentParser(prog="classify", add_help=False)
+                parser.add_argument("memory_id")
+                parser.add_argument("--version", required=True, type=int)
+                parser.add_argument("--field", action="append", required=True)
+                sub = parser.parse_args(rest)
+                result = svc.classify_details(
+                    access, sub.memory_id, sub.version,
+                    _details_from_items(sub.field), now=ns.now,
+                )
+                _print({"classification": result})
+            elif cmd == "append":
+                parser = argparse.ArgumentParser(prog="append", add_help=False)
+                parser.add_argument("memory_id")
+                parser.add_argument("--version", required=True, type=int)
+                parser.add_argument("--field", action="append", required=True)
+                sub = parser.parse_args(rest)
+                version = svc.append_details(
+                    access, sub.memory_id, sub.version,
+                    _details_from_items(sub.field), now=ns.now,
+                )
+                _print({"version": version})
+            elif cmd == "attest":
+                parser = argparse.ArgumentParser(prog="attest", add_help=False)
+                parser.add_argument("memory_id")
+                parser.add_argument("--version", required=True, type=int)
+                parser.add_argument("--evidence-key", required=True)
+                parser.add_argument("--observed-at", required=True, type=float)
+                sub = parser.parse_args(rest)
+                ok = svc.attest(
+                    access, sub.memory_id, sub.version,
+                    evidence_key=sub.evidence_key,
+                    observed_at=sub.observed_at,
+                    now=ns.now,
+                )
+                _print({"attested": ok})
+            elif cmd == "adopt":
+                parser = argparse.ArgumentParser(prog="adopt", add_help=False)
+                parser.add_argument("memory_id")
+                parser.add_argument("--version", required=True, type=int)
+                parser.add_argument("--point-id", required=True, type=int)
+                sub = parser.parse_args(rest)
+                ok = svc.record_adoption(
+                    access, sub.memory_id, sub.version, sub.point_id, now=ns.now
+                )
+                _print({"adopted": ok})
+            elif cmd == "confirm":
+                parser = argparse.ArgumentParser(prog="confirm", add_help=False)
+                parser.add_argument("memory_id")
+                parser.add_argument("--version", required=True, type=int)
+                parser.add_argument("--field", action="append", default=[])
+                parser.add_argument("--fields-only", action="store_true")
+                sub = parser.parse_args(rest)
+                version = svc.confirm_memory(
+                    access, sub.memory_id, sub.version,
+                    include_summary=not sub.fields_only,
+                    field_keys=tuple(sub.field),
+                    now=ns.now,
+                )
+                _print({"version": version})
+            elif cmd == "forget":
+                if not rest:
+                    raise ValueError("usage: forget <memory_id> [--erase-text]")
+                parser = argparse.ArgumentParser(prog="forget", add_help=False)
+                parser.add_argument("memory_id")
+                parser.add_argument("--erase-text", action="store_true")
+                sub = parser.parse_args(rest)
+                ok = svc.forget_memory(
+                    access, sub.memory_id, now=ns.now, erase_text=sub.erase_text
+                )
+                _print({"forgotten": ok, "erase_text": sub.erase_text})
+            elif cmd == "audit":
+                parser = argparse.ArgumentParser(prog="audit", add_help=False)
+                parser.add_argument("--memory-id", default=None)
+                parser.add_argument("--point-id", type=int, default=None)
+                sub = parser.parse_args(rest)
+                # Reuse cmd_audit with a synthetic namespace.
+                audit_ns = argparse.Namespace(
+                    db=ns.db,
+                    owner=ns.owner,
+                    session=ns.session,
+                    project=ns.project,
+                    perm=ns.perm,
+                    now=ns.now,
+                    memory_id=sub.memory_id,
+                    point_id=sub.point_id,
+                )
+                cmd_audit(audit_ns)
+            else:
+                print(f"error: unknown command {cmd!r} (try help)", file=err)
+        except (ValueError, PermissionError, SystemExit, sqlite3.Error) as exc:
+            # argparse uses SystemExit on error when not careful; show message.
+            if isinstance(exc, SystemExit):
+                print("error: bad session command arguments", file=err)
+            else:
+                print(f"error: {exc}", file=err)
+    return 0
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="layered-memory",
+        description="Local CLI for the layered memory SQLite service.",
+    )
+    parser.add_argument(
+        "-V",
+        "--package-version",
+        action="store_true",
+        help=(
+            "Print package version (layered-memory.__version__) and exit. "
+            "Does not require --db/--owner/--session."
+        ),
+    )
+    parser.add_argument("--db", required=True, type=Path, help="SQLite file path")
+    parser.add_argument("--owner", required=True)
+    parser.add_argument("--session", required=True)
+    parser.add_argument("--project", default=None)
+    parser.add_argument(
+        "--perm",
+        action="append",
+        default=[],
+        help=(
+            "Permission to grant (repeatable). If any --perm is set, it replaces "
+            "the default full operator set."
+        ),
+    )
+    parser.add_argument(
+        "--now",
+        type=float,
+        default=None,
+        help=(
+            "Optional business timestamp (seconds since epoch). "
+            "Must appear before the subcommand."
+        ),
+    )
+
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    version_cmd = sub.add_parser(
+        "version",
+        help="Print package version and exit (does not require --db/--owner/--session).",
+    )
+    version_cmd.set_defaults(func=cmd_version)
+
+    record = sub.add_parser("record", help="Record a point and optionally consolidate")
+    record.add_argument("--question", required=True)
+    record.add_argument("--answer", required=True)
+    record.add_argument("--source-key", required=True)
+    record.add_argument("--summary", default=None, help="If set, also consolidate a memory")
+    record.add_argument("--fact-key", default=None)
+    record.add_argument("--canonical-key", default=None)
+    record.add_argument("--scope", default="user", choices=("user", "project", "session"))
+    record.add_argument("--kind", default="fact")
+    record.add_argument("--field", action="append", default=[], help="key=value detail")
+    record.add_argument("--admission-score", type=float, default=1.0)
+    record.set_defaults(func=cmd_record)
+
+    search = sub.add_parser(
+        "search",
+        help=(
+            "Search memories and short-term points. Hit JSON includes level/score; "
+            "L1 hits set summary to null (id/score remain). See DESIGN.md."
+        ),
+    )
+    search.add_argument("query")
+    search.add_argument("--limit", type=int, default=10)
+    search.set_defaults(func=cmd_search)
+
+    confirm = sub.add_parser(
+        "confirm",
+        help=(
+            "Pin a summary and/or fields. Expired or missing fields yield "
+            "null version (expired fields are not pinable)"
+        ),
+    )
+    confirm.add_argument("memory_id")
+    confirm.add_argument("--version", required=True, type=int)
+    confirm.add_argument("--field", action="append", default=[])
+    confirm.add_argument(
+        "--fields-only",
+        action="store_true",
+        help="Do not pin the summary",
+    )
+    confirm.set_defaults(func=cmd_confirm)
+
+    pread = sub.add_parser("permanent-read", help="Read pinned field values")
+    pread.add_argument("memory_id")
+    pread.add_argument("--version", required=True, type=int)
+    pread.add_argument("--field", action="append", required=True)
+    pread.set_defaults(func=cmd_permanent_read)
+
+    forget = sub.add_parser(
+        "forget",
+        help=(
+            "Hide+tombstone related points in scope; by default does NOT erase "
+            "question/answer text (pass --erase-text to scrub, needs conversation:erase; "
+            "or use erase-point)"
+        ),
+    )
+    forget.add_argument("memory_id")
+    forget.add_argument(
+        "--erase-text",
+        action="store_true",
+        help="Also clear question/answer on membership/adopted points (needs conversation:erase)",
+    )
+    forget.set_defaults(func=cmd_forget)
+
+    decay = sub.add_parser(
+        "decay",
+        help=(
+            "Run retention stages for ALL projects/sessions of --owner by default "
+            "(opt-in --only-project/--only-session filters; needs memory:decay_owner)"
+        ),
+    )
+    decay.add_argument(
+        "--only-project",
+        default=None,
+        help="Opt-in: only project/session-scoped memories in this project (excludes user scope)",
+    )
+    decay.add_argument(
+        "--only-session",
+        default=None,
+        help="Opt-in: only this session (requires --only-project)",
+    )
+    decay.set_defaults(func=cmd_decay)
+
+    catalog = sub.add_parser(
+        "catalog",
+        help=(
+            "Issue a 5s in-process ticket for non-permanent fields "
+            "(monotonic clock; expired tickets are evicted on lookup)"
+        ),
+    )
+    catalog.add_argument("memory_id")
+    catalog.add_argument("--version", required=True, type=int)
+    catalog.add_argument("--query", default="", help="Query for the locked search snapshot")
+    catalog.add_argument("--max-depth", type=int, default=1)
+    catalog.set_defaults(func=cmd_catalog)
+
+    open_details = sub.add_parser(
+        "open-details",
+        help="Redeem a catalog ticket in THIS process only; one-shot shells should use read-fields or session",
+    )
+    open_details.add_argument(
+        "--token",
+        required=True,
+        help="Ticket string; prefer --token=VALUE so a leading '-' is not parsed as an option",
+    )
+    open_details.add_argument("--field", action="append", required=True)
+    open_details.set_defaults(func=cmd_open_details)
+
+    read_fields = sub.add_parser(
+        "read-fields",
+        help="Issue a ticket and read non-permanent fields in one process",
+    )
+    read_fields.add_argument("memory_id")
+    read_fields.add_argument("--version", required=True, type=int)
+    read_fields.add_argument("--field", action="append", required=True)
+    read_fields.add_argument("--query", default="")
+    read_fields.add_argument("--max-depth", type=int, default=1)
+    read_fields.set_defaults(func=cmd_read_fields)
+
+    attest = sub.add_parser(
+        "attest",
+        help=(
+            "Attach evidence to the current summary_revision "
+            "(requires holding the summary permission when one is set)"
+        ),
+    )
+    attest.add_argument("memory_id")
+    attest.add_argument("--version", required=True, type=int)
+    attest.add_argument("--evidence-key", required=True)
+    attest.add_argument(
+        "--observed-at",
+        required=True,
+        type=float,
+        help="Observation time (must not be in the future relative to --now)",
+    )
+    attest.set_defaults(func=cmd_attest)
+
+    adopt = sub.add_parser(
+        "adopt",
+        help="Adopt a visible point onto a live memory revision",
+    )
+    adopt.add_argument("memory_id")
+    adopt.add_argument("--version", required=True, type=int)
+    adopt.add_argument("--point-id", required=True, type=int)
+    adopt.set_defaults(func=cmd_adopt)
+
+    erase = sub.add_parser(
+        "erase-point",
+        help="Erase point text, hide it, and tombstone the source_hash",
+    )
+    erase.add_argument("point_id", type=int)
+    erase.set_defaults(func=cmd_erase_point)
+
+    classify = sub.add_parser(
+        "classify",
+        help="Classify proposed details against a live memory (needs memory:manage_fields)",
+    )
+    classify.add_argument("memory_id")
+    classify.add_argument("--version", required=True, type=int)
+    classify.add_argument("--field", action="append", required=True, help="key=value")
+    classify.set_defaults(func=cmd_classify)
+
+    append = sub.add_parser(
+        "append",
+        help=(
+            "Append new detail keys (needs memory:manage_fields). "
+            "Returns null version when now >= started+75d even if search still finds the summary "
+            "(summary search may continue until ~90d)."
+        ),
+    )
+    append.add_argument("memory_id")
+    append.add_argument("--version", required=True, type=int)
+    append.add_argument("--field", action="append", required=True, help="key=value")
+    append.set_defaults(func=cmd_append)
+
+    audit = sub.add_parser(
+        "audit",
+        help="Owner-level raw read-only audit (bypasses perm/scope; filters by --owner only)",
+    )
+    audit.add_argument("--memory-id", default=None)
+    audit.add_argument("--point-id", type=int, default=None)
+    audit.set_defaults(func=cmd_audit)
+
+    session = sub.add_parser(
+        "session",
+        help="Interactive REPL keeping one MemoryService (tickets stay valid)",
+    )
+    session.set_defaults(func=cmd_session)
+
+
+    correct_detail = sub.add_parser(
+        "correct-detail",
+        help=(
+            "Rewrite one field value (memory:write+manage_fields; permanent "
+            "fields also need memory:confirm)"
+        ),
+    )
+    correct_detail.add_argument("memory_id")
+    correct_detail.add_argument("--version", required=True, type=int)
+    correct_detail.add_argument("--key", required=True)
+    correct_detail.add_argument("--value", required=True)
+    correct_detail.set_defaults(func=cmd_correct_detail)
+
+    correct_summary = sub.add_parser(
+        "correct-summary",
+        help=(
+            "Rewrite summary text. Requires the summary permission when set; "
+            "omitting --observed-at preserves existing observed "
+            "(pass --observed-at to replace it)"
+        ),
+    )
+    correct_summary.add_argument("memory_id")
+    correct_summary.add_argument("--version", required=True, type=int)
+    correct_summary.add_argument("--summary", required=True)
+    correct_summary.add_argument(
+        "--observed-at",
+        type=float,
+        default=None,
+        help=(
+            "Optional. If omitted, existing observed is preserved. "
+            "Pass a timestamp to replace it. A no-op leaves observed unchanged."
+        ),
+    )
+    correct_summary.set_defaults(func=cmd_correct_summary)
+
+
+    export = sub.add_parser(
+        "export",
+        help=(
+            "Export memories as JSONL via public APIs (get_memory by-id + search + "
+            "permanent catalog); --all-owner discovers ids via raw-audit; "
+            "not_visible_via_public_api only when not summary-live and no permanent fields"
+        ),
+    )
+    export.add_argument("--memory-id", action="append", default=[])
+    export.add_argument("--query", default=None)
+    export.add_argument(
+        "--all-owner",
+        action="store_true",
+        help="Discover non-forgotten memory ids for --owner via raw-audit, then export via API",
+    )
+    export.add_argument(
+        "--field",
+        action="append",
+        default=[],
+        help="Non-permanent field key to open via catalog ticket (repeatable)",
+    )
+    export.add_argument(
+        "--summaries-only",
+        action="store_true",
+        help="Do not read field details",
+    )
+    export.add_argument(
+        "--output", "-o",
+        type=Path,
+        default=None,
+        help="Write JSONL to this path (default: print one JSON object per memory)",
+    )
+    export.set_defaults(func=cmd_export)
+
+    import_cmd = sub.add_parser(
+        "import",
+        help="Replay a JSONL batch of public-API ops (record/confirm/append/...)",
+    )
+    import_cmd.add_argument("file", type=Path, help="JSONL file of op objects")
+    import_cmd.add_argument(
+        "--continue-on-error",
+        action="store_true",
+        help="Keep going after a bad row (default: stop)",
+    )
+    import_cmd.set_defaults(func=cmd_import)
+
+    return parser
+
+
+def cmd_version(_ns: argparse.Namespace | None = None) -> int:
+    _print_package_version()
+    return 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    argv_list = sys.argv[1:] if argv is None else list(argv)
+    if _argv_requests_package_version(argv_list):
+        return cmd_version()
+    parser = build_parser()
+    ns = parser.parse_args(argv_list)
+    try:
+        return ns.func(ns)
+    except (ValueError, PermissionError, sqlite3.Error) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())

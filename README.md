@@ -1,0 +1,105 @@
+# 分层记忆（Layered Memory）
+
+Schema v4 的本地分层记忆库：对话观测点、可确认的摘要与字段、带票读详情、证据裁决、领养关系，以及按 owner 执行的分阶段衰减。
+
+- **原理说明（论文体）**：[docs/PRINCIPLES.md](docs/PRINCIPLES.md)
+- **设计细节**：[DESIGN.md](DESIGN.md) · **权限表**：[PERMISSIONS.md](PERMISSIONS.md) · **变更**：[CHANGELOG.md](CHANGELOG.md)
+- **许可**：MIT（Copyright 2026 ohGGBob）— 见 [LICENSE](LICENSE)
+- **版本**：0.4.2
+
+本树由修复版单文件实现包装而来。原始基线保存在 `upstream/`（勿删）。现行 `src/layered_memory/service.py` 在 0.4.1 起相对基线有**有意分歧**（摘要权限、`observed` 保留、拒绝确认过期字段、过期票驱逐）；0.4.2 增加默认不变的可选 API。
+
+> 审查入口（贡献者）：[`REVIEW-INDEX.md`](REVIEW-INDEX.md)。云端若曾重写 `MemoryService`，以本地树与 `upstream/` 为准。
+
+## 安装与测试
+
+需要 Python 3.10+。
+
+```bash
+python3 -m venv .venv
+.venv/bin/pip install -e .
+./run_tests.sh
+# 或：
+.venv/bin/python -m unittest discover -s tests -v
+```
+
+不安装也可以：`PYTHONPATH=src python3 -m unittest discover -s tests -v`。
+
+用户交付的原始 9 项回归在 `tests/test_layered_memory.py`；另有 invariants、CLI、session REPL、durability、batch、并发衰减、search levels 等表征测试。全量 **142** 项（分文件表见 `ACCEPTANCE-DRAFT.md`）。
+
+一门闸：
+
+```bash
+bash scripts/check_morning.sh
+```
+
+## 命令行概览
+
+`Access` 必须由可信操作者通过参数构造，不要把客户端传来的权限对象直接反序列化进来。
+
+```bash
+layered-memory --db memory.db --owner u --session s --project p record \
+  --question meal --answer '猪脚饭' --source-key meal \
+  --summary '猪脚饭' --field address=新港西路
+
+layered-memory --db memory.db --owner u --session s --project p search 猪脚饭
+layered-memory --db memory.db --owner u --session s --project p confirm <memory-id> \
+  --version 1 --field address --fields-only
+layered-memory --db memory.db --owner u --session s --project p forget <memory-id>
+layered-memory --db memory.db --owner u --session s --project p forget <memory-id> --erase-text
+layered-memory --db memory.db --owner u --session s --project p decay
+layered-memory --db memory.db --owner u --session s --project p decay --only-project p
+layered-memory --db memory.db --owner u --session s --project p session
+```
+
+CLI 子命令：`version`、`record`、`search`、`confirm`、`permanent-read`、`forget`、`decay`、`catalog`、`open-details`、`read-fields`、`attest`、`adopt`、`erase-point`、`classify`、`append`、`audit`、`session`、`correct-detail`、`correct-summary`、`import`、`export`。
+
+`--perm` 可重复指定权限；省略时使用本地完整操作者权限集。`decay` 默认对该 owner 名下**所有** project/session 执行，需要 `memory:decay_owner`（旧名 `memory:decay` 无效）。也可 `python -m layered_memory ...`。
+
+```bash
+layered-memory version          # 不需要 --db/--owner/--session
+layered-memory -V
+```
+
+退出码：**0** 成功；**1** 目标未命中或操作未生效；**2** 参数/权限错误或无法打开数据库。
+
+### 票据与修正（要点）
+
+- 详情票在进程内存，5 秒（`time.monotonic`）过期，绑定 location，不写库；**过期票在下次查找时从进程 map 驱逐**。跨进程请用 `read-fields` 或同进程 `session`；`--token=值`（票可能以 `-` 开头）。
+- `correct-summary` / `attest` 在摘要设了 `permission` 时必须持有该权限；省略 `--observed-at` 时**保留**已有 `observed`。
+- `confirm` 拒绝已过期字段。`expires` 仍压过已钉住的 `permanent`（衰减可清）。
+- Export 对 summary-live 记忆走 `get_memory`；仅权限/过期/作用域不可见时仍报 `not_visible_via_public_api`。
+
+## 关键语义（详见 DESIGN.md / PRINCIPLES.md）
+
+- 证据挂在 `summary_revision` 上。改字段、字段过期、确认不作废证据；`correct_summary` 会。
+- 未确认、带更新证据的事实可以赢过已确认的旧事实。
+- 遗忘默认隐藏并 tombstone，**不**擦 point 文案；`--erase-text` 可选清空。
+- 衰减时钟从摄入 `started` 起算，不是 `valid_from`。
+- 检索 L3/L2/L1；**L1 的 `Hit.summary` 为 `null`**。`append` 在 `started+75d` 起失败，摘要约可搜到 90d。
+- 默认非 WAL；可在库外 `PRAGMA journal_mode=WAL`。
+
+## 示例与覆盖率
+
+```bash
+bash examples/run_all.sh
+.venv/bin/coverage run --source=layered_memory -m unittest discover -s tests -q
+.venv/bin/coverage report --include='*/layered_memory/service.py,*/layered_memory/batch.py,*/layered_memory/cli.py'
+```
+
+报告目录：`coverage-report/`（html 被 gitignore；`summary.txt` 可提交）。
+
+## 仓库布局
+
+```
+upstream/                 # 基线原件（保留）
+src/layered_memory/       # service / cli / batch
+tests/                    # 回归 + 表征
+docs/PRINCIPLES.md        # 原理说明（本文）
+DESIGN.md PERMISSIONS.md
+examples/ scripts/
+```
+
+## 明确边界
+
+不内置 Web 或机器人集成。`Access` 须由可信侧构造。语义变更应先写表征测试。

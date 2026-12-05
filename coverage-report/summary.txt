@@ -1,0 +1,9 @@
+Name                             Stmts   Miss  Cover   Missing
+--------------------------------------------------------------
+src/layered_memory/__init__.py       3      0   100%
+src/layered_memory/__main__.py       4      0   100%
+src/layered_memory/batch.py        231      0   100%
+src/layered_memory/cli.py          555      0   100%
+src/layered_memory/service.py      697      1    99%   1214
+--------------------------------------------------------------
+TOTAL                             1490      1    99%

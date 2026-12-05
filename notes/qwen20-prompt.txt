@@ -1,0 +1,10 @@
+Short review of layered-memory stretch 20 (CLI / packaging / tests only). Do not edit files. Do not propose service.py semantic changes.
+
+Constraints: src/layered_memory/service.py must stay byte-identical to upstream/layered_memory.py. No publish.
+
+What changed this stretch:
+- src/layered_memory/cli.py: _argv_requests_package_version now rejects trailing tokens after the version subcommand (version --oops, version extra, -V extra) and falls through to argparse (exit 2, no version string). Bare version / -V / -V version still print the package version. _looks_like_option now uses argparse's negative-number rule (^-d+$|^-d*\.d+$): -1, -0.5, -.5 are values; -1x and separate -1e5 are options. --now values must be accepted by float(); --now abc and --now=-1x fall through; attached --now=-1e5 still short-circuits because float() accepts it (separate --now -1e5 does not, matching argparse).
+- tests/test_more_edges.py: +3 tests locking trailing-token rejection, the --now heuristic, and that scripts/check_packaging.sh refuses unsafe WHEEL_DIR/VENV_DIR (/tmp itself, the project tree, or a canary whose basename is not lm-wheel*) without deleting the canary.
+- scripts/check_packaging.sh: path guard before rm -rf (must be under $TMPDIR or /tmp, basename lm-wheel or lm-wheel-*); wheel filename must start with layered_memory-<installed __version__>-; throwaway venv uses the same interpreter that built the wheel; smoke that version --oops does not print the version string.
+
+Please read those three files and reply with <=8 bullets: finding + severity (info/low/med). Focus on correctness of the tighter short-circuit / heuristic / path guard and whether the tests lock them. No patches unless you find a real test bug.
