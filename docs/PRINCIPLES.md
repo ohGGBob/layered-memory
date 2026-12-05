@@ -245,6 +245,7 @@ else:
 
 - 单元测试 **142** 项全部通过（`unittest discover -s tests`）；
 - `bash scripts/check_morning.sh` → **MORNING CHECKS OK**（含 examples、packaging 冒烟）；
+- 公开 CI：`.github/workflows/ci.yml` → `scripts/ci.sh`（Python 3.10–3.13；不依赖 morning snapshot）；
 - 覆盖率（历史报告）：`service.py` ≈ 99%（残留主要为 decay stage-60 单线程不可达 `break`），`batch.py` / `cli.py` ≈ 100%。
 
 测试分布概览：原 zip 回归 9；invariants（含晨间权限/observed/confirm）31；CLI/session/edges；durability；subprocess tickets；batch/fuzz；concurrent decay；search levels（L1 剥离、append@75d）；more_edges（version 短接、packaging 防护等）。详见 `ACCEPTANCE-DRAFT.md`。
@@ -286,6 +287,10 @@ else:
 | `CHANGELOG.md` | 0.4.0→0.4.2 变更 |
 | `REVIEW-QWEN.md` / `REVIEW-INDEX.md` | 审查与晨间索引 |
 | `ACCEPTANCE-DRAFT.md` | 验收与测试计数 |
+| `examples/optin_042.sh` | 0.4.2 可选 API 冒烟（erase-text / export-by-id / decay 过滤） |
+| `docs/MIGRATION.md` | 单文件基线 → 包装包迁移说明 |
+| `.github/workflows/ci.yml` | 公开 CI（无 morning snapshot 依赖） |
+| `SECURITY.md` | 本地操作者威胁模型备忘 |
 | `upstream/` | 语义基线原件 |
 
 ## 附录 B. 最小使用片段
@@ -305,9 +310,12 @@ access = Access(
 )
 pid = svc.record_point(access, "meal", "午餐吃什么", "猪脚饭")
 # consolidate / search / confirm / field_catalog / open_details / run_decay ...
+# 0.4.2: hit = svc.get_memory(access, memory_id)
+#        svc.forget_memory(access, memory_id, erase_text=True)  # opt-in
+#        svc.run_decay(access, project="p", session="s")       # opt-in filter
 ```
 
-CLI 概览与安装见仓库根目录 `README.md`。
+CLI 概览与安装见仓库根目录 `README.md`。公开 CI 见 `.github/workflows/ci.yml`；0.4.2 可选开关示例见 `examples/optin_042.sh`。
 
 ## 参考文献（仓库内）
 

@@ -23,11 +23,10 @@
 | `forget_memory` / `forget` | `memory:forget`（`--erase-text` 另需 `conversation:erase`） | 默认隐藏/tombstone、**保留**文案；`--erase-text` 同步清空 question/answer |
 | `run_decay` / `decay` | `memory:decay_owner` | 默认 owner 全局；可选 `--only-project` / `--only-session`（不含 user scope；session 需 project）；旧名 `memory:decay` 无效 |
 | `audit` | （只读打开 SQLite） | **owner 级 raw**：只按 `--owner` 过滤，绕过 `--perm`/scope；可见 hidden 文案与 forgotten 行；不写库、不发票 |
+| `get_memory` | （无专门读权限；靠作用域 + 摘要 permission） | 按 id 取 summary-live `Hit`（level=`ID`）；export 对 live 摘要走此路径 |
+| `export` | search / `get_memory` / `memory:read_pinned`；`--all-owner` raw-audit 只发现 id | 非 summary-live 且无永久字段 → `not_visible_via_public_api`；字段值仍走公开 API |
+| `import` | 各 op 所需权限见上表 | JSONL；默认遇错即停 |
 
 给摘要或字段赋 `permission` 时，调用方必须已持有该权限字符串。
-
-| `get_memory` | （无专门读权限；靠作用域 + 摘要 permission） | 按 id 取 summary-live `Hit`（level=`ID`） |
-| `export` | search / `get_memory` / `memory:read_pinned`；`--all-owner` raw-audit 只发现 id；非 summary-live 且无永久字段 → `not_visible_via_public_api` | 字段值仍走公开 API |
-| `import` | 各 op 所需权限见上表 | JSONL；默认遇错即停 |
 
 操作者备忘：衰减时钟从摄入 `started` 起算（不是 `valid_from`）；`expires` 压过 `permanent`。详见 `DESIGN.md` / `ACCEPTANCE-DRAFT.md` §4。

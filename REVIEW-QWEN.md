@@ -1,9 +1,13 @@
 # 分层记忆审查
 
 
-> **状态更新（2026-12-05 晨间 0.4.1，Asia/Shanghai）**：用户授权后已落地三项语义修复——(1) `correct_summary`/`attest` 检查摘要 permission；(2) 省略 `observed_at` 保留 `observed`；(3) `confirm_memory` 拒绝已过期字段。下文「严重 §2b / 中等 §3 / §4」描述的是修复前表征；对应测试已反转为新语义锁。`upstream/` 原件未改。
+> **状态更新（2026-12-05 晨间 0.4.1，Asia/Shanghai）**：用户授权后已落地三项语义修复——(1) `correct_summary`/`attest` 检查摘要 permission；(2) 省略 `observed_at` 保留 `observed`；(3) `confirm_memory` 拒绝已过期字段；另过期票在查找时驱逐。下文「严重 §2b / 中等 §3 / §4」等描述的是修复前表征；对应测试已反转为新语义锁。`upstream/` 原件未改。
+>
+> **状态更新（2026-12-05 0.4.2）**：默认行为不变；可选 `forget(..., erase_text=True)` / CLI `--erase-text`（回应严重 §2「显式擦除选项」）；新增公开 `get_memory`（回应 batch 审查「按 id 定位」）；`run_decay` 可选 project/session 过滤。编号发现**不重排**；历史班次正文保留原表述。
+>
+> **状态更新（2026-12-05 public-prep 小时）**：公开 CI / examples / docs 对齐；`service.py` 相对 `upstream/` **有意分歧**（不再逐字节相同）。包版本仍 0.4.2。
 
-审查对象：用户交付的 schema v4 实现，现位于 `src/layered_memory/service.py`（与 `upstream/layered_memory.py` 逐字节相同）。本夜**没有改记忆语义**。
+审查对象：用户交付的 schema v4 实现。基线在 `upstream/layered_memory.py`；现行实现在 `src/layered_memory/service.py`（0.4.1 起有意分歧）。通宵包装阶段曾保持字节一致；晨间小时起语义有选择地收紧。
 
 来源：
 
@@ -29,6 +33,7 @@
 - **证据**：遗忘后 `read_point` 返回 `None`，但库内文本仍在；`source_hash` 不能重放。若 A 领养了 B 的来源 point，忘 A 会隐藏 B 的来源（B 的 membership 和摘要保留）。原测试 `test_forget_a_keeps_b_source_relationship` 记录了后半；新测试 `test_forget_hides_and_tombstones_points_but_leaves_text` 记录了文本残留。
 - **影响**：调用方若把 `forget_memory` 当成“删除内容”，会在 SQLite 文件里留下明文。领养使遗忘产生跨记忆的隐藏/tombstone 副作用，可能让另一条记忆失去可再录入的来源键。
 - **建议**：文档化为明确不变量。若产品要求 forget 即擦除，应在 `_forget` 中同时清空文本，或提供级联 erase 的显式选项。不要在无测试的情况下悄悄改变领养副作用。
+- **0.4.2 落地**：默认仍留文案；可选 `erase_text=True` / `--erase-text`（另需 `conversation:erase`）。领养跨记忆副作用仍在。
 
 ---
 
@@ -452,7 +457,7 @@
 
 ## batch import/export 审查原文（qwen4-max，2026-12-05 ~00:30 Asia/Shanghai）
 
-随后已修：permanent 读用 catalog 返回的 version；JSON 解析错误纳入逐行结果；文档化 export 无 get-by-id 的可见性限制。未改 `service.py`。
+随后已修：permanent 读用 catalog 返回的 version；JSON 解析错误纳入逐行结果；文档化 export 可见性限制。未改 `service.py`（当时）。**0.4.2 起** export 经 `get_memory` 按 id 取 live 摘要。
 
 <details>
 <summary>展开 batch 审查原文</summary>
@@ -484,7 +489,7 @@
 
 ## 第七班（batch 可见性 / 错误分支，2026-12-05 ~00:45 Asia/Shanghai）
 
-- 表征并文档化：`--all-owner` 只经 raw-audit 发现 id；无匹配 `--query` 且无永久字段时导出行为 `not_visible_via_public_api`（现含 `hint`）。**不**为此新增 get-by-id，也**不**改 service 语义。
+- 表征并文档化：`--all-owner` 只经 raw-audit 发现 id；无匹配 `--query` 且无永久字段时导出行为 `not_visible_via_public_api`（现含 `hint`）。**当时**不新增 get-by-id、不改 service 语义。**（0.4.2 已补 `get_memory`；summary-live 即可导出。）**
 - `batch.py` 解析路径抽成 `_parse_jsonl_line`，`iter_jsonl` / `import_jsonl` 共用规则；覆盖率 ~98%。
 - Cloud 状态更正见 `REVIEW-INDEX.md`（曾重写后已恢复原件 SHA-256 `9be6b577…`）。编号记忆语义发现仍不覆盖、不重排。
 - 可选 qwen4-max：见 NIGHTLOG（不阻塞）。
@@ -533,7 +538,7 @@
 
 ### 已核对、无新增脚枪的 API 面
 
-`record_point` / `read_point` / `consolidate`（含 linked+pending_details 不落库）/ `classify_details` / `append_details` / `correct_detail` / `correct_summary` / `confirm_memory` / `forget_memory` / `erase_point_text`（含 forget 后可 erase）/ `record_adoption` / `attest` / `field_catalog` / `open_details` / `retrieve_locked` / `permanent_field_catalog` / `read_permanent_details` / `search` / `run_decay`。
+`record_point` / `read_point` / `consolidate`（含 linked+pending_details 不落库）/ `classify_details` / `append_details` / `correct_detail` / `correct_summary` / `confirm_memory` / `forget_memory`（0.4.2 可选 `erase_text`）/ `erase_point_text`（含 forget 后可 erase）/ `record_adoption` / `attest` / `field_catalog` / `open_details` / `retrieve_locked` / `permanent_field_catalog` / `read_permanent_details` / `search` / `get_memory`（0.4.2）/ `run_decay`（0.4.2 可选 project/session 过滤）。
 
 既有严重/中等项（valid_from、forget 留文本、correct_summary permission/observed、过期字段 confirm、票进程内、decay owner 全局、search 无读权限等）仍成立，本班不重开语义修复。
 

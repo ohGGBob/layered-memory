@@ -754,7 +754,8 @@ session commands (same MemoryService / ticket map):
       # requires summary permission when set
   adopt <memory_id> --version N --point-id N
   audit --memory-id ID | --point-id N   # owner-level RAW read; bypasses --perm/scope
-  # one-shot import/export are separate subcommands (not inside session)
+  # one-shot import/export/decay are separate subcommands (not inside session)
+  #   decay supports opt-in --only-project / --only-session on the outer CLI
   confirm <memory_id> --version N [--field key] [--fields-only]
       # expired fields are rejected (null version); still-live fields may be pinned
   forget <memory_id> [--erase-text]  # default leaves text; --erase-text needs conversation:erase

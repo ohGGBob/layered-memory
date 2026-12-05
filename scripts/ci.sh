@@ -1,23 +1,62 @@
 #!/usr/bin/env bash
 # Local / CI entrypoint. Does not publish anything.
+# Safe for GitHub Actions: does NOT require the authoring-box morning snapshot.
 set -euo pipefail
 cd "$(dirname "$0")/.."
+
+# Baseline from upstream/ (do not delete). Live service.py may diverge after 0.4.1.
+# shellcheck source=baseline_hashes.sh
+source "$(dirname "$0")/baseline_hashes.sh"
+# Optional override for authoring-box pin; CI skips unless VERIFY_SERVICE_SHA=1.
+SERVICE_SHA="${EXPECTED_SERVICE_SHA:-$SERVICE_SHA}"
+
 if [[ ! -x .venv/bin/python ]]; then
   python3 -m venv .venv
   .venv/bin/pip install -U pip setuptools wheel
   .venv/bin/pip install -e . --no-deps
 fi
-echo "== identity check =="
-cmp upstream/layered_memory.py src/layered_memory/service.py
+
+echo "== upstream baseline intact =="
+test -f upstream/layered_memory.py
+got_up="$(sha256sum upstream/layered_memory.py | awk '{print $1}')"
+if [[ "$got_up" != "$UPSTREAM_SHA" ]]; then
+  echo "ERROR: upstream/layered_memory.py hash mismatch" >&2
+  echo "  expected $UPSTREAM_SHA" >&2
+  echo "  got      $got_up" >&2
+  exit 1
+fi
+echo "upstream=$got_up"
+
+echo "== service.py vs upstream =="
+got_svc="$(sha256sum src/layered_memory/service.py | awk '{print $1}')"
+if cmp -s upstream/layered_memory.py src/layered_memory/service.py; then
+  echo "service=$got_svc (identical to upstream; pre-0.4.1 layout)"
+else
+  echo "service=$got_svc (intentionally diverged from upstream; expected since 0.4.1)"
+fi
+if [[ "${VERIFY_SERVICE_SHA:-}" == "1" ]]; then
+  if [[ "$got_svc" != "$SERVICE_SHA" ]]; then
+    echo "ERROR: service.py hash mismatch (VERIFY_SERVICE_SHA=1)" >&2
+    echo "  expected $SERVICE_SHA" >&2
+    echo "  got      $got_svc" >&2
+    exit 1
+  fi
+  echo "service SHA pin OK"
+fi
+
 echo "== unittest =="
 .venv/bin/python -m unittest discover -s tests -v
+
 echo "== py_compile =="
 .venv/bin/python -m py_compile src/layered_memory/*.py tests/*.py
+
 if [[ "${RUN_COVERAGE:-}" == "1" ]]; then
   echo "== coverage =="
+  .venv/bin/pip install -q coverage 2>/dev/null || true
   .venv/bin/coverage run --source=layered_memory -m unittest discover -s tests -q
   .venv/bin/coverage report --include='*/layered_memory/service.py,*/layered_memory/batch.py,*/layered_memory/cli.py'
 fi
+
 if [[ "${RUN_EXAMPLES:-}" == "1" ]]; then
   echo "== examples =="
   bash examples/run_all.sh
@@ -29,4 +68,3 @@ if [[ "${RUN_PACKAGING:-}" == "1" ]]; then
 fi
 
 echo "CI OK"
-

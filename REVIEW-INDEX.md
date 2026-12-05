@@ -33,13 +33,17 @@ Package **0.4.2** · **142 tests**.
 | `src/layered_memory/batch.py` | Public-API JSONL import/export |
 | `tests/` | Original 9 + characterization suite |
 | `docs/PRINCIPLES.md` | Paper-like principles (Chinese) |
+| `docs/MIGRATION.md` | Upstream single-file → package |
 | `DESIGN.md` | Schema-v4 / ticket / decay design notes |
 | `REVIEW-QWEN.md` | Numbered findings (**do not renumber**) |
 | `PERMISSIONS.md` | Permission matrix |
 | `ACCEPTANCE-DRAFT.md` | Acceptance script / test table |
 | `CHANGELOG.md` | Version deltas |
+| `CONTRIBUTING.md` | Public-repo contributor notes |
+| `SECURITY.md` | Local-operator threat-model notes |
+| `NOTICE` | Upstream provenance + copyright pointer |
 | `NIGHTLOG.md` | Stretch-by-stretch authoring log |
-| `examples/` / `scripts/` | Walkthroughs + CI / morning / packaging |
+| `examples/` / `scripts/` | Walkthroughs (incl. `optin_042.sh`) + CI / morning / packaging |
 
 ## Characterization (post-0.4.2)
 
@@ -61,3 +65,4 @@ Added in 0.4.2: `get_memory`; export visibility for summary-live ids; optional e
 - Service coverage ~99%; residual miss is decay stage-60 empty-field `break` (see `coverage-report/NOTES.md`).
 - Product may want tighter audit than today’s raw-owner view.
 - Do not delete `upstream/` or build web/bot integration without an explicit product decision.
+- Public CI: `.github/workflows/ci.yml` (no morning-snapshot requirement).

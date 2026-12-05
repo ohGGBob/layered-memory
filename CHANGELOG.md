@@ -2,6 +2,24 @@
 
 From user zip `upstream-fixed-layered-memory.zip` through local overnight track (Asia/Shanghai 2026-12-04 → 2026-12-05), plus morning footgun fixes.
 
+## Public-prep hour (2026-12-05 ~11:06–12:00 Asia/Shanghai)
+
+Packaging / CI / examples only; **no** MemoryService default-semantics changes; **no** remotes pushed this hour.
+
+### Added / fixed
+- `.github/workflows/ci.yml`: Python 3.10–3.13 matrix; examples + packaging smoke on 3.12; `permissions: contents: read`; `workflow_dispatch`; no morning-snapshot dependency.
+- `scripts/ci.sh`: checks upstream baseline SHA; allows intentional `service.py` divergence (optional `VERIFY_SERVICE_SHA=1` pin for authoring box).
+- `scripts/baseline_hashes.sh`: shared `UPSTREAM_SHA` / `SERVICE_SHA` pins for `ci.sh` + `check_morning.sh`.
+- `examples/optin_042.sh` + `examples/run_all.sh`: covers `forget --erase-text`, export `--all-owner` via `get_memory`, and `decay --only-project/--only-session`.
+- `CONTRIBUTING.md`, `SECURITY.md`, `Makefile`, `MANIFEST.in` (sdist includes docs/examples/tests/upstream/.github workflow).
+- Docs drift: CHANGELOG deferred bullets, batch_roundtrip comment, README CI section, ACCEPTANCE counts / version attribution, PERMISSIONS table join, DESIGN `get_memory` note, PRINCIPLES appendix; packaged-tree note in `docs/MIGRATION.md` (`upstream/` left intact).
+- `pyproject.toml` project.urls point at forthcoming `ohGGBob/layered-memory` (no remote pushed this hour).
+- Session help: note that outer CLI owns import/export/decay (incl. `--only-*`).
+- `SECURITY.md`, `NOTICE`, `.editorconfig`, `docs/MIGRATION.md`; `notes/` pruned from sdist; `examples/README.md` / `scripts/README.md` / `docs/README.md`.
+- `batch_roundtrip.sh` asserts queryless `--all-owner` export (`level=ID`).
+
+Package version remains **0.4.2** (no new user-facing API this hour).
+
 ## Docs / public-prep (2026-12-05 Asia/Shanghai)
 
 - Added `docs/PRINCIPLES.md` (Chinese paper-like principles).
@@ -38,9 +56,10 @@ User authorized edits to `service.py` for characterized footguns. `upstream/laye
 - `scripts/check_morning.sh` now asserts upstream intact + expected service divergence hash (no longer requires byte identity).
 - Package version **0.4.1**.
 
-### Deferred (still documented, unchanged this hour)
-- Retention clock still from `started` (future `valid_from` footgun).
-- Default `forget` still leaves point text; default `run_decay` still owner-global; default non-WAL; L1 `Hit.summary = None`; export get-by-id gap; no explicit forget-erase-text option yet.
+### Deferred after 0.4.1 (still documented; some later got opt-in APIs in 0.4.2)
+- Retention clock still from `started` (future `valid_from` footgun) — **unchanged**.
+- Default `forget` still leaves point text; default `run_decay` still owner-global; default non-WAL; L1 `Hit.summary = None` — **defaults unchanged**.
+- 0.4.2 later added opt-in `forget --erase-text`, `get_memory` / export-by-id, and `decay --only-*` filters without flipping those defaults.
 
 ## Overnight local track (pre-0.4.1; packaging only)
 
@@ -63,7 +82,7 @@ User authorized edits to `service.py` for characterized footguns. `upstream/laye
 
 
 ### Stretch 7 (2026-12-05 ~00:41– Asia/Shanghai)
-- Batch: shared `_parse_jsonl_line` / `iter_jsonl`; export `not_visible_via_public_api` rows now include a `hint` (no get-by-id; pair `--all-owner` with `--query` and/or permanent fields).
+- Batch: shared `_parse_jsonl_line` / `iter_jsonl`; export `not_visible_via_public_api` rows now include a `hint` (at the time: no get-by-id — **superseded by 0.4.2 `get_memory`**; pair `--all-owner` with live summary / permanent fields).
 - Tests: +7 batch gap/characterization cases → **86** total.
 - Coverage: `batch.py` ~98%, overall ~96%.
 - Docs: corrected cloud Origin status (rewrite happened, then reverted to SHA-256 `9be6b577…`; local remains SoT) in `REVIEW-INDEX.md` / `ACCEPTANCE-DRAFT.md`.

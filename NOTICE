@@ -1,0 +1,8 @@
+Layered Memory
+Copyright 2026 ohGGBob
+
+This package wraps a repaired schema-v4 SQLite memory service.
+The unmodified baseline delivered by the user is preserved under upstream/
+(for comparison and CI SHA checks). Live code lives in src/layered_memory/.
+
+Licensed under the MIT License. See LICENSE.

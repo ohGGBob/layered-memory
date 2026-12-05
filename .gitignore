@@ -53,5 +53,5 @@ secrets/
 *.swp
 *~
 
-# Agent / scratch (keep notes/ intentionally; ignore transient outs if desired)
-# notes/ stays: overnight review transcripts without credentials
+# Agent / scratch: keep notes/ in git as authoring transcripts (no credentials).
+# They are pruned from sdists via MANIFEST.in.

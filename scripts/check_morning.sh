@@ -5,9 +5,8 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 SNAP="${MORNING_SNAPSHOT:-/workspace/layered-memory-morning-snapshot}"
-UPSTREAM_SHA="9be6b577160eea93c81e575ce1316dbec7a9be92204cb9890b40a9eb8ac306bb"
-# service.py after 2026-12-05 morning footgun fixes (permission / observed / confirm-expired)
-SERVICE_SHA="bb1306a9c29a333ef9719a9de2963ac8df760a09e91a469b6cd4256b6989a4af"
+# shellcheck source=baseline_hashes.sh
+source "$(dirname "$0")/baseline_hashes.sh"
 
 echo "== upstream baseline intact =="
 test -f upstream/layered_memory.py

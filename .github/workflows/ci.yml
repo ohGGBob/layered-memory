@@ -1,14 +1,39 @@
 name: ci
-on:
+
+"on":
   push:
   pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   test:
+    name: test (py${{ matrix.python-version }})
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.10", "3.11", "3.12", "3.13"]
     steps:
       - uses: actions/checkout@v4
+
       - uses: actions/setup-python@v5
         with:
-          python-version: "3.12"
-      - name: Run local CI script
+          python-version: ${{ matrix.python-version }}
+
+      - name: Unit tests + py_compile
+        # Public CI must not depend on the authoring-box morning snapshot path.
+        # scripts/ci.sh checks the upstream baseline SHA; live service may diverge.
         run: ./scripts/ci.sh
+
+      - name: Examples + packaging smoke
+        if: matrix.python-version == '3.12'
+        run: |
+          bash examples/run_all.sh
+          bash scripts/check_packaging.sh

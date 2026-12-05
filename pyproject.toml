@@ -12,6 +12,7 @@ license = "MIT"
 authors = [{name = "ohGGBob"}]
 keywords = ["memory", "sqlite", "retention", "operator-cli"]
 classifiers = [
+    "Typing :: Typed",
     "Programming Language :: Python :: 3",
     "Programming Language :: Python :: 3.10",
     "Programming Language :: Python :: 3.11",
@@ -34,8 +35,13 @@ testpaths = ["tests"]
 addopts = "-q"
 
 [project.urls]
+Homepage = "https://github.com/ohGGBob/layered-memory"
+Repository = "https://github.com/ohGGBob/layered-memory"
+Issues = "https://github.com/ohGGBob/layered-memory/issues"
 Documentation = "README.md"
 "Principles Paper" = "docs/PRINCIPLES.md"
 
 [tool.setuptools.package-data]
 layered_memory = ["py.typed"]
+
+

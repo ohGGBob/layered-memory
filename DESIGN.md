@@ -1,6 +1,6 @@
 # 分层记忆（Layered Memory）设计说明
 
-本文描述用户交付的修复版实现（`layered_memory.py`，schema v4）的既有语义，以及本夜的开发 backlog。除非回归测试证明存在明确缺陷，实现不得擅自改语义。
+本文描述用户交付的修复版实现（基线 `upstream/layered_memory.py`，schema v4）的既有语义，以及通宵/晨间开发 backlog。现行实现为 `src/layered_memory/service.py`：0.4.1 起相对基线有有意语义收紧；0.4.2 增加默认不变的可选 API。除非表征测试与产品确认，不得擅自改保留默认语义。
 
 ---
 
@@ -75,7 +75,7 @@
 | `memory:manage_fields` | 与 `memory:write` 一起：`classify_details` / `append_details` / `correct_detail` |
 | `memory:confirm` | 确认摘要或字段为永久；修正**已永久**的摘要或字段时也要此权限 |
 | `memory:read_pinned` | 发详情票、读永久字段目录/值；摘要已不活跃时修正永久字段还要再持有此权限 |
-| `memory:forget` | `forget_memory`（只需作用域匹配，不要求摘要权限） |
+| `memory:forget` | `forget_memory`（作用域匹配即可；`erase_text=True` 另需 `conversation:erase`） |
 | `memory:decay_owner` | `run_decay`。对**该 owner 名下全部记忆**执行衰减，不限当前 project/session。旧权限名 `memory:decay` **不能**代替 |
 | `memory:evidence` **且** `memory:attest` | `attest`，两者缺一不可 |
 
@@ -84,7 +84,7 @@
 - 给摘要或字段赋 `permission` 时，调用者必须已经持有该权限（不能“下放自己没有的锁”）。
 - `search` / `open_details` / `retrieve_locked` **不检查**专门的 read 权限。检索可见性完全由作用域 + `_summary_live`（含摘要 permission 与过期）决定。票是能力凭证：持票且 location 一致即可读票面允许的非永久字段。
 
-### 检索打分与 L1/L2/L3（表征，未改代码）
+### 检索打分与 L1/L2/L3（表征；等级阈值与 L1 剥离摘要的默认行为未改）
 
 对每条 `_summary_live` 的非 constraint 记忆：
 
@@ -94,6 +94,8 @@
 - **L1 命中仍返回 `memory_id` / `version` / `score`，但 `Hit.summary` 被置为 `None`（摘要原文不交给调用方）。** 这是实现行为，不是权限门。
 
 另：`append_details` 在 `now >= started + 75d` 时直接返回 `None`，即使摘要在 90d 前仍可被 `search` 命中。字段非永久存活同样以 75d 为界（见衰减表）。
+
+`get_memory(access, memory_id)`（**0.4.2**）：在 `_summary_live` 时按 id 返回 `Hit(level="ID", score=1.0, summary=…)`，不依赖 query tokens。供 export `--all-owner` 与操作者按 id 读取；权限/过期/作用域不可见时返回 `None`（export 则报 `not_visible_via_public_api`）。
 
 - 字段 permission 在 `_field_rows` 中过滤。
 

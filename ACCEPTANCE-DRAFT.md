@@ -1,6 +1,6 @@
 # 分层记忆 — 早间验收草稿（2026-12-05）
 
-> 内部草稿，不是发给用户的消息。第二十一班结束后刷新。
+> 内部草稿，不是发给用户的消息。第二十一班结束后刷新；**public-prep 小时（~11:06–12:00）**已补 CI / `optin_042` / docs。
 
 ## 1. 路径与身份
 
@@ -8,11 +8,11 @@
 | --- | --- |
 | 本地树（**验收真源**） | `/workspace/layered-memory` |
 | 用户原件 | `upstream/`（勿删） |
-| 实现 | `src/layered_memory/service.py` — **已相对 upstream 分歧**（晨间 0.4.2 脚枪修复）；upstream SHA `9be6b577…`，service SHA `bb1306a9…` |
+| 实现 | `src/layered_memory/service.py` — **已相对 upstream 分歧**（0.4.1 脚枪修复 + 0.4.2 可选 API）；upstream SHA `9be6b577…`，service SHA `bb1306a9…` |
 | 包装 | `pyproject.toml`、`src/layered_memory/`（`cli.py`、`batch.py`、`py.typed`） |
 | 设计 / 审查 / 权限 / 索引 / 原理 | `DESIGN.md`、`REVIEW-QWEN.md`、`PERMISSIONS.md`、`REVIEW-INDEX.md`、`docs/PRINCIPLES.md` |
 | 变更摘要 | `CHANGELOG.md` |
-| 示例 | `examples/operator_walkthrough.sh`、`batch_roundtrip.sh`、`correct_summary_footgun.sh` |
+| 示例 | `examples/operator_walkthrough.sh`、`batch_roundtrip.sh`、`correct_summary_footgun.sh`、`optin_042.sh` |
 | 日志 | `NIGHTLOG.md` |
 | 覆盖率 | `coverage-report/` |
 
@@ -49,7 +49,7 @@ RUN_COVERAGE=1 ./scripts/ci.sh
 | 31 | `tests/test_invariants.py`（含晨间权限/observed/confirm-expired） |
 | 8 | `tests/test_cli.py` |
 | 6 | `tests/test_session.py`（session REPL，mock input） |
-| 9 | `tests/test_cli_edges.py`（含 L1 null summary / append@75d CLI JSON + footgun help lock） |
+| 10 | `tests/test_cli_edges.py`（含 L1 null summary / append@75d CLI JSON + footgun help lock） |
 | 5 | `tests/test_durability.py` |
 | 2 | `tests/test_field_ops.py` |
 | 2 | `tests/test_subprocess_tickets.py` |
@@ -65,7 +65,7 @@ RUN_COVERAGE=1 ./scripts/ci.sh
 
 ## 3. 相对用户 zip 本夜改了什么
 
-**晨间已改记忆语义（0.4.2，用户授权）**：摘要权限检查、`observed` 保留、拒绝确认过期字段。`upstream/` 原件未动。
+**晨间已改记忆语义（0.4.1，用户授权）**：摘要权限检查、`observed` 保留、拒绝确认过期字段、过期票驱逐。**0.4.2** 另加可选 API（`--erase-text` / `get_memory` / decay 过滤）。`upstream/` 原件未动。
 
 **新增：** 包布局与 venv、设计/审查/索引文档、权限表、CLI（一次性命令 + `session` REPL）、JSONL import/export、表征测试、覆盖率报告、验收草稿、示例脚本、CI。
 
@@ -81,9 +81,9 @@ RUN_COVERAGE=1 ./scripts/ci.sh
 
 1. 远期 `valid_from` 相对 `started` 衰减，可能永不生效甚至被 forget  
 2. `forget` 默认隐藏+tombstone、不擦文案；可选 `--erase-text`（0.4.2）  
-3. ~~`correct_summary`/`attest` 不检查摘要 permission / 省略 observed_at 清空~~ → **已修（0.4.2）**：需持有摘要 permission；省略 `observed_at` 保留已有 `observed`  
-4. ~~过期字段仍可 confirm~~ → **已修（0.4.2）**：过期字段 confirm 返回 `None`；`expires` 仍压过已钉住的 permanent（衰减仍可清）  
-5. 票据仍仅进程内；**过期会在查找时驱逐**（0.4.2）；跨进程 `open-details` 必失败 → 用 `read-fields` 或 `session`  
+3. ~~`correct_summary`/`attest` 不检查摘要 permission / 省略 observed_at 清空~~ → **已修（0.4.1）**：需持有摘要 permission；省略 `observed_at` 保留已有 `observed`  
+4. ~~过期字段仍可 confirm~~ → **已修（0.4.1）**：过期字段 confirm 返回 `None`；`expires` 仍压过已钉住的 permanent（衰减仍可清）  
+5. 票据仍仅进程内；**过期会在查找时驱逐**（0.4.1）；跨进程 `open-details` 必失败 → 用 `read-fields` 或 `session`  
 6. `run_decay` 默认 owner 全局；可选 `--only-project`/`--only-session`（0.4.2）  
 7. 默认非 WAL；可库外 `PRAGMA journal_mode=WAL`  
 8. **`correct-summary` CLI**：省略 `--observed-at` 时警告“preserves existing observed”；示例 `examples/correct_summary_footgun.sh` 现演示权限拒绝 + observed 保留  
@@ -118,7 +118,7 @@ DB=/tmp/lm-accept.db; rm -f "$DB"; NOW=8640000
   import /tmp/ops.jsonl
 ```
 
-或直接：`examples/run_all.sh`（三例合一）、`examples/operator_walkthrough.sh`、`examples/correct_summary_footgun.sh`、`examples/batch_roundtrip.sh`；`RUN_EXAMPLES=1 ./scripts/ci.sh`。包装冒烟：`bash scripts/check_packaging.sh`（已接入 `check_morning.sh`；CI 用 `RUN_PACKAGING=1`）。`examples/bench_record_search_decay.py` 不进 `run_all.sh`。
+或直接：`examples/run_all.sh`（四例合一，含 `optin_042.sh`）、`examples/operator_walkthrough.sh`、`examples/correct_summary_footgun.sh`、`examples/batch_roundtrip.sh`、`examples/optin_042.sh`；`RUN_EXAMPLES=1 ./scripts/ci.sh`。包装冒烟：`bash scripts/check_packaging.sh`（已接入 `check_morning.sh`；公开 CI 在 py3.12 上直接跑 examples + packaging，不依赖 morning snapshot）。`examples/bench_record_search_decay.py` 不进 `run_all.sh`。
 
 `--now` / `--db` / `--owner` / `--perm` **必须写在子命令之前**。任意 `--perm` 会替换默认完整权限集。
 
@@ -127,21 +127,31 @@ DB=/tmp/lm-accept.db; rm -f "$DB"; NOW=8640000
 - `service.py` **~99%**（余 1：decay stage-60 空字段 break，单线程不可达），`batch.py` **100%**，`cli.py` ~99%，合计 **~99%**
 - 无 `.venv` 快照：`/workspace/layered-memory-morning-snapshot`（`SNAPSHOT.md`）
 - Session REPL 已用 mock `input` 覆盖主要命令与错误路径
-- `--all-owner` 无匹配 `--query` 且无永久字段 → `not_visible_via_public_api`（含 `hint`）
+- `--all-owner`：summary-live 记忆经 `get_memory` 可导出（0.4.2）；仅权限/过期/作用域不可见时仍报 `not_visible_via_public_api`（含 `hint`）
 - 详见 `coverage-report/summary.txt` 与 `coverage-report/NOTES.md`
 
 ## 6. 剩余风险与下一班 / cloud agent
 
-- 公开 GitHub 发布须用户显式授权；勿删 `upstream/`、勿 Web/Bot；勿把 Token Plan key 写进仓库或 raw 脚本。
+- 公开 GitHub 发布须用户显式授权；勿删 `upstream/`、勿 Web/Bot；勿把 Token Plan key 写进仓库或 raw 脚本。公开 CI：`.github/workflows/ci.yml` + `scripts/ci.sh`（不依赖 morning snapshot）。
 - 原理说明：`docs/PRINCIPLES.md`。  
 - 勿在无明确同意前改 `service.py` 语义问题；勿把 cloud 重写的 service 盖过本地原件。  
 - 若产品要求再收紧 audit 的 scope/perm（当前刻意 raw）。batch 可见性规则已表征并文档化。  
-- 继续工作到约 07:00 Asia/Shanghai；不要从本 track 通知用户。
+- 公开预发布小时（~11:06–12:00 Asia/Shanghai）：CI / examples / docs drift；不改默认记忆语义、不推 remote。
 
 ## 7. 建议验收口述顺序
 
 1. `bash scripts/check_morning.sh`（或分步：`cmp` / `./run_tests.sh` / `examples/run_all.sh`）  
-2. `./run_tests.sh` → **137 OK**  
+2. `./run_tests.sh` → **142 OK**  
 3. 翻 `REVIEW-INDEX.md` + `REVIEW-QWEN.md` 严重项  
 4. 跑 §5 或 `examples/operator_walkthrough.sh` / `batch_roundtrip.sh`  
-5. 决定表征项哪些立项修改、哪些仅文档化  
+5. 决定表征项哪些立项修改、哪些仅文档化
+
+## 8. Public-prep hour deliverables（2026-12-05 ~11:06–12:00）
+
+- 公开 CI：`.github/workflows/ci.yml` + 修好的 `scripts/ci.sh`（upstream SHA；允许 service 分歧；无 morning snapshot 依赖）
+- `scripts/baseline_hashes.sh` 共享钉扎
+- `examples/optin_042.sh` 进入 `run_all.sh`；`batch_roundtrip.sh` 覆盖无 query 的 `--all-owner`
+- `CONTRIBUTING.md` / `SECURITY.md` / `NOTICE` / `Makefile` / `docs/MIGRATION.md` / `.editorconfig`
+- 文档漂移修正（ACCEPTANCE 计数、PERMISSIONS 表、REVIEW-QWEN 状态头、DESIGN `get_memory`）
+- 包版本仍 **0.4.2**；**未**推 GitHub/Origin remote；**未**改保留默认语义
+

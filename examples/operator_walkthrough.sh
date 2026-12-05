@@ -32,3 +32,4 @@ echo "== search / read-fields / classify / append / audit =="
 "$PY" --db "$DB" --owner u --session s --project p --now "$NOW" \
   audit --memory-id "$MID"
 echo "OK example DB was $DB (removed on exit)"
+# For 0.4.2 opt-in APIs (erase-text / export-by-id / decay filters), see optin_042.sh

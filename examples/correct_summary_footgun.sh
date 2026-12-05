@@ -67,3 +67,4 @@ assert row["summary"] == "preserved observed wording"
 assert row["observed"] == $NOW - 10
 print("observed preserve confirmed")
 PY
+echo "correct_summary_footgun OK"

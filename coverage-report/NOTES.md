@@ -1,3 +1,17 @@
+# Coverage / API review notes (public-prep hour, 2026-12-05 ~11:06 Asia/Shanghai)
+
+After morning 0.4.2 suite (**142** tests). No service edits this hour; coverage figures unchanged from prior report:
+
+| Module | Cover |
+| --- | --- |
+| `service.py` | ~99% (miss **1214** only — decay stage-60 unreachable break) |
+| `batch.py` | 100% |
+| `cli.py` | 100% |
+| `__main__.py` / `__init__.py` | 100% |
+| TOTAL | ~99% (1 statement) |
+
+Do not edit `service.py` to chase 1214. Public CI does not re-require this report.
+
 # Coverage / API review notes (twenty-first stretch)
 
 After stretch 21 tests (**137**):

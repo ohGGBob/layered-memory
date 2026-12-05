@@ -1,10 +1,14 @@
 # 分层记忆（Layered Memory）
 
+[![ci](https://github.com/ohGGBob/layered-memory/actions/workflows/ci.yml/badge.svg)](https://github.com/ohGGBob/layered-memory/actions/workflows/ci.yml)
+
 Schema v4 的本地分层记忆库：对话观测点、可确认的摘要与字段、带票读详情、证据裁决、领养关系，以及按 owner 执行的分阶段衰减。
 
 - **原理说明（论文体）**：[docs/PRINCIPLES.md](docs/PRINCIPLES.md)
 - **设计细节**：[DESIGN.md](DESIGN.md) · **权限表**：[PERMISSIONS.md](PERMISSIONS.md) · **变更**：[CHANGELOG.md](CHANGELOG.md)
-- **许可**：MIT（Copyright 2026 ohGGBob）— 见 [LICENSE](LICENSE)
+- **许可**：MIT（Copyright 2026 ohGGBob）— 见 [LICENSE](LICENSE) · [NOTICE](NOTICE)
+- **贡献**：见 [CONTRIBUTING.md](CONTRIBUTING.md)
+- **安全备忘**：见 [SECURITY.md](SECURITY.md)
 - **版本**：0.4.2
 
 本树由修复版单文件实现包装而来。原始基线保存在 `upstream/`（勿删）。现行 `src/layered_memory/service.py` 在 0.4.1 起相对基线有**有意分歧**（摘要权限、`observed` 保留、拒绝确认过期字段、过期票驱逐）；0.4.2 增加默认不变的可选 API。
@@ -13,7 +17,7 @@ Schema v4 的本地分层记忆库：对话观测点、可确认的摘要与字�
 
 ## 安装与测试
 
-需要 Python 3.10+。
+需要 Python 3.10+。包内含 `py.typed`（Typing :: Typed）。
 
 ```bash
 python3 -m venv .venv
@@ -79,10 +83,25 @@ layered-memory -V
 - 检索 L3/L2/L1；**L1 的 `Hit.summary` 为 `null`**。`append` 在 `started+75d` 起失败，摘要约可搜到 90d。
 - 默认非 WAL；可在库外 `PRAGMA journal_mode=WAL`。
 
+## 持续集成
+
+GitHub Actions：[`.github/workflows/ci.yml`](.github/workflows/ci.yml) 在 Python 3.10–3.13 上跑 `scripts/ci.sh`（upstream 基线 SHA 检查 + unittest + `py_compile`）。3.12 额外跑 `examples/run_all.sh` 与 `scripts/check_packaging.sh`。**不**依赖作者机上的 morning snapshot 路径。
+
+本地等价：
+
+```bash
+./scripts/ci.sh
+RUN_EXAMPLES=1 RUN_PACKAGING=1 ./scripts/ci.sh
+# 作者机钉扎 live service SHA（可选）：
+VERIFY_SERVICE_SHA=1 ./scripts/ci.sh
+```
+
+作者机一门闸（含 snapshot 卫生）仍是 `bash scripts/check_morning.sh`。
+
 ## 示例与覆盖率
 
 ```bash
-bash examples/run_all.sh
+bash examples/run_all.sh   # walkthrough + batch + footgun + optin_042
 .venv/bin/coverage run --source=layered_memory -m unittest discover -s tests -q
 .venv/bin/coverage report --include='*/layered_memory/service.py,*/layered_memory/batch.py,*/layered_memory/cli.py'
 ```
@@ -102,4 +121,6 @@ examples/ scripts/
 
 ## 明确边界
 
-不内置 Web 或机器人集成。`Access` 须由可信侧构造。语义变更应先写表征测试。
+不内置 Web 或机器人集成。`Access` 须由可信侧构造。语义变更应先写表征测试。更多操作者威胁模型见 [SECURITY.md](SECURITY.md)。
+
+保留默认行为（勿随手改）：衰减时钟用 `started`；默认非 WAL；L1 `Hit.summary is None`；默认 `forget` 留文案；默认 `run_decay` 为 owner 全局。

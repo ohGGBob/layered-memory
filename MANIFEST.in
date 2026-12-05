@@ -1,0 +1,30 @@
+include LICENSE
+include NOTICE
+include README.md
+include CONTRIBUTING.md
+include SECURITY.md
+include CHANGELOG.md
+include DESIGN.md
+include PERMISSIONS.md
+include REVIEW-INDEX.md
+include SNAPSHOT.md
+include pyproject.toml
+include Makefile
+include .editorconfig
+recursive-include docs *.md
+recursive-include upstream *
+recursive-include examples *.sh *.py
+recursive-include examples *.md
+recursive-include scripts *.sh
+recursive-include scripts *.md
+recursive-include tests *.py
+recursive-include src/layered_memory py.typed
+global-exclude *.pyc __pycache__ .DS_Store
+prune .venv
+prune build
+prune dist
+prune coverage-report/html
+recursive-include .github *.yml
+prune notes
+global-exclude *.egg-info
+prune src/layered_memory.egg-info

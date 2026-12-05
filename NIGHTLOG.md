@@ -655,3 +655,19 @@ Also landed optional: ticket eviction on lookup (`_ticket_for` pops expired). se
 ### 0.4.2 opt-in stretch
 - forget erase_text; get_memory; decay project/session filters
 - service SHA bb1306a9…; tests expanded; defaults unchanged
+
+## Public-prep hour (2026-12-05 ~11:06–12:00 Asia/Shanghai)
+
+User: 「你自己再做个一小时吧，别停下来」. Constraints: local SoT; no GitHub/Origin remotes; keep `upstream/`; do not flip reserved defaults.
+
+Done:
+- Fixed public CI path: `scripts/ci.sh` no longer requires `service.py ≡ upstream` (that broke Actions after 0.4.1). Shared pins in `scripts/baseline_hashes.sh`.
+- `.github/workflows/ci.yml` matrix 3.10–3.13 + examples/packaging on 3.12; no morning snapshot.
+- `examples/optin_042.sh` (erase-text / export-by-id / decay filters) wired into `run_all.sh`.
+- Docs/packaging polish: CONTRIBUTING, MANIFEST.in, PRINCIPLES/README/ACCEPTANCE/PERMISSIONS/DESIGN drift; packaged-tree note in docs/MIGRATION.md (`upstream/` left intact).
+- Verified: 142 tests OK; `RUN_EXAMPLES=1 RUN_PACKAGING=1 ./scripts/ci.sh` OK; version stays **0.4.2**.
+
+Also later in-hour: SECURITY/NOTICE/Makefile/editorconfig, docs/MIGRATION.md, workflow `permissions`+quoted `on`, batch queryless export assert, REVIEW-QWEN status headers, ACCEPTANCE §8.
+
+Not done this hour: push public GitHub repo (needs user device login / explicit publish step); no MemoryService default-semantics edits.
+Wrap (~11:58): re-verified 142 tests, examples, packaging, and `check_morning.sh` OK. Reverted a draft edit to `upstream/README.md` so `upstream/` stays intact.
