@@ -2,6 +2,14 @@
 
 From user zip `upstream-fixed-layered-memory.zip` through local overnight track (Asia/Shanghai 2026-12-04 → 2026-12-05), morning footgun fixes, and cross-platform CI portability polish.
 
+## Optional MCP stdio server (0.4.2)
+
+Additive sidecar only; **`upstream/` and `service.py` SHA-256 pins, Schema v4 layout, public API, and reserved defaults unchanged**.
+
+### Added
+- `src/layered_memory/mcp_stdio.py` (`layered-memory-mcp`, `python -m layered_memory.mcp_stdio`): zero-dependency MCP JSON-RPC 2.0 stdio server wrapping `MemoryService`, with server-bound `Access`, `--read-only`, bounded messages, NDJSON + Content-Length framing, and tools for record/search/get/confirm/forget/decay preview and related public APIs.
+- `tests/test_mcp_stdio.py` (25 tests), bringing suite total to **211** tests; updated `SECURITY.md`, `scripts/verify_all.py`, and `scripts/check_spdx.sh`.
+
 ## StudyLedger (Plan B) modules & frontend framework (0.4.2)
 
 Additive sidecar modules and opt-in local frontend only; **`upstream/` and `service.py` SHA-256 pins, Schema v4 layout, public API, and reserved defaults unchanged**.

@@ -24,6 +24,7 @@ classifiers = [
 layered-memory = "layered_memory.cli:main"
 layered-memory-web = "layered_memory.web:main"
 layered-memory-study = "layered_memory.study_web:main"
+layered-memory-mcp = "layered_memory.mcp_stdio:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]

@@ -42,7 +42,7 @@ bash scripts/check_morning.sh   # upstream intact + expected service divergence 
 RUN_COVERAGE=1 ./scripts/ci.sh
 ```
 
-当前计数：**186 tests, 0 failures, 0 errors**（晨间小时：`correct_summary`/`attest` 权限、`observed` 保留、`confirm` 拒过期字段；+1 attest 权限测试；+2 跨平台 `verify_all.py` 门禁测试；+15 本地 Web 验收控制台安全与功能回归测试；+14 StudyLedger 术语混合检索与教学护栏测试；+10 StudyLedger 前端服务安全与端到端测试。包版本 **0.4.2**）。
+当前计数：**211 tests, 0 failures, 0 errors**（晨间小时：`correct_summary`/`attest` 权限、`observed` 保留、`confirm` 拒过期字段；+1 attest 权限测试；+2 跨平台 `verify_all.py` 门禁测试；+15 本地 Web 验收控制台安全与功能回归测试；+14 StudyLedger 术语混合检索与教学护栏测试；+10 StudyLedger 前端服务安全与端到端测试；+25 可选 MCP stdio 服务协议/安全/子进程回归。包版本 **0.4.2**）。
 
 | 数量 | 文件 |
 | --- | --- |
@@ -67,6 +67,7 @@ RUN_COVERAGE=1 ./scripts/ci.sh
 | 15 | `tests/test_web_console.py`（可选本地 React Web 验收控制台：DNS rebinding `Host` 拦截、`Origin`/重复 `Sec-Fetch-Site`、`GET /api/state` 鉴权与只读无副作用、非 ASCII 令牌、`Content-Length` 非法/负数/413 上限、错误参数类型 400、请求体读取超时 408、`--allowed-host` 规则、5s 票据与 6 大剧本） |
 | 14 | `tests/test_study_ledger.py`（StudyLedger 学迹模块：Schema v4 零侵入旁路库、课程作用域隔离、双栏纠错保留 `observed`、勘误证据覆盖、教学护栏防剧透与检验后钉永久、5s 票据反思字段、`forget --erase-text` 全旁路表物理擦除、反思 fail-closed 权限校验、受保护字段纠错日志脱敏、双语术语混合检索与 L1 摘要剥离、衰减预测、课程作用域导出与 `record`-only 严格导入校验） |
 | 10 | `tests/test_study_web.py`（StudyLedger 本地前端框架服务：CSP/Host/Origin/重复 `Sec-Fetch-Site`/非 ASCII 令牌/只读 `state`/400/413/408/`--allowed-host` 安全对齐、反思缺权限 403、恶意接力包 400、局部倒计时与二次确认元素及端到端 API 回归） |
+| 25 | `tests/test_mcp_stdio.py`（可选 MCP JSON-RPC stdio：initialize/ping/tools、NDJSON 与 Content-Length 帧、record/search/get、L1 摘要剥离、`--read-only`、工具参数不得改 owner/permissions/now、作用域隔离、forget/`erase_text`、畸形/超大报文、干净 EOF、真实子进程生命周期） |
 
 ## 3. 相对用户 zip 本夜改了什么
 
@@ -146,7 +147,7 @@ DB=/tmp/lm-accept.db; rm -f "$DB"; NOW=8640000
 ## 7. 建议验收口述顺序
 
 1. `python scripts/verify_all.py --require-types --packaging`（跨平台统一门禁）或 `bash scripts/check_morning.sh`
-2. `./run_tests.sh`（或 `python -m unittest discover -s tests -v`）→ **186 OK**
+2. `./run_tests.sh`（或 `python -m unittest discover -s tests -v`）→ **211 OK**
 3. 翻 `REVIEW-INDEX.md` + `REVIEW-QWEN.md` 严重项
 4. 跑 §5 或 `examples/operator_walkthrough.sh` / `batch_roundtrip.sh`
 5. 决定表征项哪些立项修改、哪些仅文档化
