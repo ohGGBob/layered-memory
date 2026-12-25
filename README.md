@@ -5,6 +5,7 @@
 Schema v4 的本地分层记忆库：对话观测点、可确认的摘要与字段、带票读详情、证据裁决、领养关系，以及按 owner 执行的分阶段衰减。
 
 - **原理说明（论文体）**：[docs/PRINCIPLES.md](docs/PRINCIPLES.md)
+- **StudyLedger（学迹）可选模块指南**：[docs/STUDYLEDGER.md](docs/STUDYLEDGER.md)
 - **设计细节**：[DESIGN.md](DESIGN.md) · **权限表**：[PERMISSIONS.md](PERMISSIONS.md) · **变更**：[CHANGELOG.md](CHANGELOG.md)
 - **许可**：MIT（Copyright 2026 ohGGBob）— 见 [LICENSE](LICENSE) · [NOTICE](NOTICE)
 - **贡献**：见 [CONTRIBUTING.md](CONTRIBUTING.md)
@@ -31,7 +32,7 @@ python3 -m venv .venv
 
 不安装也可以：`PYTHONPATH=src python3 -m unittest discover -s tests -v`。
 
-用户交付的原始 9 项回归在 `tests/test_layered_memory.py`；另有 invariants、CLI、session REPL、durability、batch、并发衰减、search levels、跨平台门禁、可选本地验收控制台、StudyLedger 学迹模块/前端框架，以及可选 MCP stdio 服务等表征测试。全量 **211** 项（分文件表见 `ACCEPTANCE-DRAFT.md`）。
+用户交付的原始 9 项回归在 `tests/test_layered_memory.py`；另有 invariants、CLI、session REPL、durability、batch、并发衰减、search levels、跨平台门禁、可选本地验收控制台、StudyLedger 学迹模块/前端框架，以及可选 MCP stdio 服务等表征测试。全量 **368** 项（分文件表见 `ACCEPTANCE-DRAFT.md`）。
 
 跨平台统一一门闸（支持 Windows / macOS / Linux，无需 Bash）：
 
@@ -75,12 +76,51 @@ layered-memory -V
 
 退出码：**0** 成功；**1** 目标未命中或操作未生效；**2** 参数/权限错误或无法打开数据库。
 
+### 备份与衰减预演
+
+在已有的主库上，先暂停学迹写入，再创建并验证备份。归档是**所有用户的未加密原始数据**，请保存在受限目录。默认包含同目录下已有的 `memory.study.db`。
+
+```bash
+layered-memory-backup create --db memory.db -o before.lmb
+layered-memory-backup verify before.lmb
+layered-memory --db memory.db --owner u --session s decay --only-project p --dry-run
+```
+
+核对操作列表后，用返回的 `now` 和 `plan_id`，保持范围不变，执行 `--now "$at" decay --only-project p --expect-plan "$plan"`。计划发生变化时整次拒绝。两套本地 Web 界面也支持预演、取消和确认。
+
+使用 `layered-memory-backup restore before.lmb --to recovered` 恢复到新目录。原库保持原样。完整演练和适用边界见[备份、恢复与衰减操作手册](docs/OPERATIONS.md)。
+
+### 批量导入与预演
+
+下面的例子先预演两条操作，再一起提交。预演执行真实的权限、版本与字段校验，使用临时 SQLite 快照，结束后删除快照。目标库尚不存在时，预演不会创建它。
+
+```bash
+cat > lunch.jsonl <<'JSONL'
+{"op":"record","source_key":"lunch-1","question":"午饭","answer":"猪脚饭","summary":"午饭选猪脚饭","alias":"meal"}
+{"op":"confirm","memory_id":"$meal_memory_id","version":"$meal_version"}
+JSONL
+layered-memory --db memory.db --owner u --session s import lunch.jsonl --dry-run --continue-on-error
+layered-memory --db memory.db --owner u --session s import lunch.jsonl --atomic
+layered-memory --db memory.db --owner u --session s export --all-owner -o visible.jsonl
+```
+
+| 模式 | 提交行为 |
+| --- | --- |
+| 默认逐行 | 遇错停止，保留已完成的行。单条 `record` 的摘要处理抛出异常时，同一行新建的观测点也回滚。 |
+| `--atomic` | 整批一起提交。任一行出错、版本未命中、准入被拒或写操作返回失败时全部回滚。 |
+| `--dry-run` | 按整批模式校验，始终回滚。预演产生的 ID 只在本次预演中有效。 |
+
+三种模式都可加 `--continue-on-error` 收集后续错误。输出中的 `errors` 是错误行数，`ok` 是未报错的行数。请用 `rolled_back` 和 `applied` 判断是否提交，回滚时 `applied` 为 0。空行和以 `#` 开头的注释不计入结果，错误行号对应源文件。导出的 JSONL 是可见内容快照；导入要求每行有 `op` 的操作脚本。
+
+本地控制台在“底层 SQLite 审计与 JSONL 批处理”页提供相同的三种操作。Python 调用见 [事务与导入约定](DESIGN.md#事务与导入约定)。
+
 ### 票据与修正（要点）
 
-- 详情票在进程内存，5 秒（`time.monotonic`）过期，绑定 location，不写库；**过期票在下次查找时从进程 map 驱逐**。跨进程请用 `read-fields` 或同进程 `session`；`--token=值`（票可能以 `-` 开头）。
+- 详情票在进程内存，5 秒（`time.monotonic`）过期，绑定 location，不写库；查找时删除当前过期票，签发时清理积压的过期票。跨进程请用 `read-fields` 或同进程 `session`；`--token=值`（票可能以 `-` 开头）。
 - `correct-summary` / `attest` 在摘要设了 `permission` 时必须持有该权限；省略 `--observed-at` 时**保留**已有 `observed`。
 - `confirm` 拒绝已过期字段。`expires` 仍压过已钉住的 `permanent`（衰减可清）。
-- Export 对 summary-live 记忆走 `get_memory`；仅权限/过期/作用域不可见时仍报 `not_visible_via_public_api`。
+- 按 ID 或 `--all-owner` 导出时直接调用 `get_memory`，指定 `--query` 时仅检索一次，保留 L1 摘要隐藏规则。有效选择器无匹配时输出为空。详情读取失败时检查每行的 `fields_error`。
+- `export -o` 在目标目录中写完临时文件后再替换，拒绝写入当前数据库及其 WAL、SHM 和回滚日志，也拒绝符号链接和多硬链接文件。
 
 
 ## 库用法（摘录）
@@ -147,13 +187,29 @@ examples/ scripts/
 
 ## 明确边界
 
-核心库不内置 Web 或机器人集成（`layered_memory.web` / `layered-memory-web` 仅为独立可选的本地回环诊断与验收附加入口，默认仅绑 `127.0.0.1` 并严格校验 `Host`/`Origin`/`Sec-Fetch-Site` 与启动令牌；`layered_memory.mcp_stdio` / `layered-memory-mcp` 为可选 MCP JSON-RPC stdio 入口。核心 `service.py` 零外部依赖且不引入 Web/MCP 耦合）。`Access` 须由可信侧构造。语义变更应先写表征测试。更多操作者威胁模型见 [SECURITY.md](SECURITY.md)。
+核心库不内置 Web 或机器人集成（`layered_memory.web` / `layered-memory-web` 与 `layered_memory.study_web` / `layered-memory-study` 均为独立可选的本地回环附加入口，默认仅绑 `127.0.0.1` 并严格校验 `Host`/`Origin`/`Sec-Fetch-Site` 与启动令牌；`layered_memory.mcp_stdio` / `layered-memory-mcp` 为可选 MCP JSON-RPC stdio 入口。核心 `service.py` 零外部依赖且不引入 Web/MCP 耦合）。`Access` 须由可信侧构造。语义变更应先写表征测试。更多操作者威胁模型见 [SECURITY.md](SECURITY.md)。
+
+### StudyLedger（学迹）可选学习模块（方案 B）
+
+在不改动 `upstream/`、`service.py` 及 Schema v4 主库的前提下，通过旁路 SQLite 文件（`<db_stem>.study.db`）提供面向专业课学习周期的可选扩展（完整说明见 [docs/STUDYLEDGER.md](docs/STUDYLEDGER.md)）：
+
+- `study_glossary.py`：课程作用域双语术语索引、可解释混合检索（保留 L1 摘要剥离）与 JSON 全量接力包；
+- `study_guardrail.py`：双栏纠错（保留 `observed`）、确定性勘误证据裁决、独立 `1d/3d/7d` 护栏回忆复习、5s 票据反思字段、30–90 天衰减预测与双库物理擦除；
+- `study_relay.py`：增量 Delta 接力包（SHA-256 覆盖元数据、严格 `course_id` 校验、部分失败可重试、导出游标）、防软链原子传输与 Markdown 导出；
+- `study_eval.py`（`layered-memory-eval`）：可控对照评测（内置语料显式标 `synthetic_smoke`）与 SQLite `delete` vs `WAL` 规模/冷启动微基准（支持 `--device-*` 机型元数据）；
+- `study_ingest.py`：无状态 OCR/ASR/LLM 协议层、隐私脱敏闸门、离线草稿抽取与 OCR 错字检测、HTTPS+SSRF 校验可选客户端及防泄密 L1–L3 苏格拉底提示；
+- `study_pilot.py`（`layered-memory-pilot`）：实验三随机盐 HMAC-SHA256 脱敏试点与 48h 闭卷 A/B 统计（`p_value=None` 仅描述统计）；
+- `study_web.py` + `study_ui.html`（`layered-memory-study`）：零 CDN/Node 移动端优先 PWA 工作台（`/manifest.webmanifest`、课程切换/新建、勘误并排对比、游标增量接力、纯草稿 `localStorage` 离线队列与显式部署模式徽章）。
 
 ```bash
 # 可选本地验收台（独立入口，默认回环）：
 layered-memory-web --ephemeral --seed-demo --open-browser
-# 可选 StudyLedger（学迹）移动端优先前端框架与模块入口（默认回环）：
+# 可选 StudyLedger（学迹）移动端优先 PWA 工作台（默认回环）：
 layered-memory-study --ephemeral --seed-demo --open-browser
+# 可选 StudyLedger 可控对照评测与 delete/WAL 规模基准：
+layered-memory-eval --format markdown --bench-counts 50,200
+# 可选 StudyLedger 实验三脱敏试点报告/冒烟：
+layered-memory-pilot --smoke --format json
 # 可选 MCP stdio 服务（Access 由启动参数绑定；客户端不能提权）：
 layered-memory-mcp --db memory.db --owner u --session s --project p
 # 只读：

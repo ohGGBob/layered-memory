@@ -2,7 +2,7 @@
 
 **Canonical tree:** this repository (historically `/workspace/layered-memory` on the authoring box).
 **Upstream baseline** `upstream/layered_memory.py` must remain intact (SHA-256 `9be6b577…`).
-**Live** `src/layered_memory/service.py` **intentionally diverges** after 0.4.1 footgun fixes (SHA-256 `bb1306a9…`).
+**Live** `src/layered_memory/service.py` **intentionally diverges** after 0.4.1 footgun fixes (SHA-256 `6a697e8e…`).
 
 原理说明（论文体）：[`docs/PRINCIPLES.md`](docs/PRINCIPLES.md)。
 
@@ -21,7 +21,7 @@ bash scripts/check_morning.sh    # preferred one-shot gate
 ./run_tests.sh
 ```
 
-Package **0.4.2** · **211 tests**.
+Package **0.4.2** · **368 tests**.
 
 ## Where things live
 
@@ -31,8 +31,11 @@ Package **0.4.2** · **211 tests**.
 | `src/layered_memory/service.py` | Live implementation (0.4.1+ divergence) |
 | `src/layered_memory/cli.py` | Operator CLI + `session` REPL |
 | `src/layered_memory/batch.py` | Public-API JSONL import/export |
+| `src/layered_memory/web.py` / `web_ui.html` | Optional loopback local acceptance console |
+| `src/layered_memory/study_*.py` / `study_ui.html` | Optional StudyLedger sidecar modules & mobile PWA (`docs/STUDYLEDGER.md`) |
 | `tests/` | Original 9 + characterization suite |
 | `docs/PRINCIPLES.md` | Paper-like principles (Chinese) |
+| `docs/STUDYLEDGER.md` | StudyLedger (Plan B) modules, CLIs & honesty boundaries |
 | `docs/MIGRATION.md` | Upstream single-file → package |
 | `DESIGN.md` | Schema-v4 / ticket / decay design notes |
 | `REVIEW-QWEN.md` | Numbered findings (**do not renumber**) |

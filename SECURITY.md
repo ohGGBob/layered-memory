@@ -15,6 +15,23 @@
 - Do not commit secrets, API keys, or production database files. `.gitignore`
   already drops `.env`, keys, and `*.db`.
 
+## Operator backups and retention
+
+`layered-memory-backup` reads complete SQLite files outside the `Access` model.
+Archives are **unencrypted** and can contain every owner's private fields, hidden
+point text, study notes, answers, logs and residual data in unused SQLite pages.
+Keep the archive and staging directories on trusted storage with restricted access.
+Backups survive later erasure. Include old copies in retention and deletion policies.
+
+Restore only trusted archives into a fresh directory. SHA-256 and integrity checks
+detect damage but cannot authenticate the sender. Pause StudyLedger writes and let
+outstanding operations finish before backup. Each database can commit separately.
+See the [operator guide](docs/OPERATIONS.md) for a recovery drill.
+
+Decay previews expose memory IDs and field keys to holders of `memory:decay_owner`.
+Protect the plan as sensitive metadata. Confirmation rechecks this permission, then
+validates the planned changes within the write transaction.
+
 ## Optional local Web console (`layered_memory.web`)
 
 The core library (`service.py`) has no built-in web or bot integration. The
@@ -82,6 +99,50 @@ security controls as `layered_memory.web`:
   validates glossary term schemas strictly and enforces a `record`-only
   allowlist matching the target course scope (rejecting `forget`, `confirm`,
   `erase_text`, `permission`, and scope escalation).
+- `layered_memory.study_relay` (`export_delta_packet` / `apply_delta_packet` /
+  `export_course_markdown`) excludes `scope='user'` rows from project exports,
+  never exports permission-gated fields or `reflection`, enforces canonical
+  SHA-256 verification (`hmac.compare_digest`, covering `packet_id` and
+  `source_device`) + strict `course_id` match + idempotent `packet_id` replay
+  (recording import history only when `errors` is empty so partial failures
+  remain retryable) + the same `record`-only allowlist, escapes Markdown table
+  cells, and guards `FileRelayTransport` against path traversal and symlinks
+  with atomic temp-file publish.
+- `layered_memory.study_eval` (`layered-memory-eval` and lock-free
+  `/api/study/eval/smoke`) executes strictly inside isolated temporary
+  directories (temp-only WAL for faster Windows NTFS smoke runs) and labels
+  built-in smoke runs as `synthetic_smoke` (never presented as real user study
+  data).
+- `layered_memory.study_ingest` redacts secrets, emails, phone numbers, ID
+  cards, student IDs, and explicit personal reflection lines before any text
+  enters draft extraction or an optional stateless provider. The opt-in
+  `OpenAICompatibleStatelessProvider` enforces `https://`, SSRF IP checks
+  (blocking loopback/private/link-local/metadata addresses on literals,
+  resolved DNS, and IPv4-mapped IPv6 addresses), disabled HTTP redirects,
+  bounded response size, and secret scrubbing in errors/`repr()`. Progressive
+  Socratic hints check `get_memory` visibility first, sanitize `lecture_id`
+  and `source_ref` metadata, and fall back to deterministic offline hints
+  whenever a provider response could leak the card summary.
+- `layered_memory.study_pilot` (`layered-memory-pilot` and lock-free
+  `/api/study/pilot/smoke`) pseudonymizes participant identifiers immediately
+  with a per-DB random-salt HMAC-SHA256, never persists raw participant codes
+  or closed-book free-text answers, evaluates 48h eligibility on unrounded
+  elapsed seconds, omits fabricated `p_value` claims (`None`), and keeps
+  `/manifest.webmanifest` protected by the same `Host` header validation as all
+  other StudyLedger HTTP routes.
+- `layered_memory.study_web` rejects JSON booleans for numeric API parameters
+  (`_req_int` / `_req_float` / finite `_opt_float`), enforces strict required
+  strings (`_req_str`) and bounded search limits, and rejects non-finite
+  `?now=` / `POST /api/clock` values (`NaN`/`Inf` -> `400`, aligned with
+  `layered_memory.web`). User preferences (`study_preferences` sidecar table
+  via `/api/study/preferences`) accept only an allowlisted schema of
+  non-sensitive display/study settings (never operator tokens, API keys, or
+  personal reflections). `study_ui.html` strips sensitive `reflection` values
+  before writing drafts to `localStorage` and guards offline queue sync
+  against re-entrant clicks.
+- `export_course_bundle` explicitly strips `reflection` and any
+  permission-gated fields from both `memories` and `import_ops`, and
+  `import_course_bundle` rejects mismatched `course_id` values when present.
 
 ## Optional MCP stdio server (`layered_memory.mcp_stdio`)
 
@@ -109,8 +170,15 @@ wraps the public `MemoryService` API with these boundaries:
 - **stdio hygiene**: stdout carries only MCP messages; diagnostics go to
   stderr. Shutdown is clean EOF. Detail tickets remain process-local, which
   matches the long-lived MCP server process.
-- **Decay preview**: `memory_decay_preview` runs `run_decay` against a
-  temporary copy of the database and does not mutate the live file.
+- **Decay preview**: `memory_decay_preview` calls public `preview_decay` and
+  does not mutate the live file.
+- **Resources**: `memory://stats`, `memory://recent`, and `memory://item/<id>`
+  are read-only. Candidate ids may be listed from the bound owner, but each
+  item is hydrated through `get_memory`, so scope, expiry, and summary
+  permission still apply. Resource payloads never include field values.
+  Resource params cannot override `owner`, permissions, or `now`.
+- **Prompts**: `memory_recall` and `memory_capture` are guidance text only;
+  they do not execute writes or change Access.
 
 Do not expose this process to untrusted local users who should not hold the
 bound `--owner` database. MCP clients (Cursor, Claude Desktop, and similar)

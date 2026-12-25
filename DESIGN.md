@@ -76,7 +76,7 @@
 | `memory:confirm` | 确认摘要或字段为永久；修正**已永久**的摘要或字段时也要此权限 |
 | `memory:read_pinned` | 发详情票、读永久字段目录/值；摘要已不活跃时修正永久字段还要再持有此权限 |
 | `memory:forget` | `forget_memory`（作用域匹配即可；`erase_text=True` 另需 `conversation:erase`） |
-| `memory:decay_owner` | `run_decay`。对**该 owner 名下全部记忆**执行衰减，不限当前 project/session。旧权限名 `memory:decay` **不能**代替 |
+| `memory:decay_owner` | `preview_decay` 和 `run_decay`。默认对**该 owner 名下全部记忆**预演或执行衰减，不限当前 project/session。旧权限名 `memory:decay` **不能**代替 |
 | `memory:evidence` **且** `memory:attest` | `attest`，两者缺一不可 |
 
 权限传播：
@@ -127,6 +127,16 @@
 
 调用：`run_decay`，权限 `memory:decay_owner`；默认作用范围为该 owner 所有未遗忘记忆。0.4.2 可选 `project=` / `session=` 过滤（不含 user scope；session 须带 project）。
 
+### 预演与提交
+
+`preview_decay` 与 `run_decay` 共享同一个阶段计算器和权限检查。预演在读事务中按固定顺序读取版本、时钟、过期时间、字段键、深度及永久标志，不读取正文。用 `MemoryService(path, read_only=True)` 可阻止初始化、迁移和写事务。CLI 预演要求已有的 v4 数据库。
+
+计划 ID 绑定 owner、时间、筛选范围、待处理记忆的版本、动作和阶段，包括没有删除动作的到期阶段。对于将遗忘的记忆，计划同时记录关联和采纳的观测点 ID、隐藏状态及证据数量的摘要。仅修改其他范围的数据不影响计划。
+
+传入 `expected_plan_id` 时，执行器在 `BEGIN IMMEDIATE` 取得写锁后重算，匹配后应用同一批结果。若已在 `atomic()` 块内，则使用已有写事务。失配抛出 `ValueError`，不写入阶段或删除数据。未传计划时保持原先直接执行的语义。调用示例见[维护手册](docs/OPERATIONS.md)。
+
+### 执行顺序
+
 先处理绝对过期：
 
 - 记忆 `expires <= at` 且摘要非空：摘要置 NULL，`version`/`revision` +1，动作 `expire/summary`。**即使该记忆已确认也会发生。**
@@ -143,7 +153,7 @@
 
 每个阶段无论是否改到数据，都会写入 `retention_jobs`，避免重入。阶段若改了数据则 `version`/`revision` +1，**不加** `summary_revision`。
 
-90 天阶段结束后：若摘要已是 NULL 且没有任何 `deleted IS NULL` 的字段（永久字段若还在会阻止这一步），则调用 `_forget`，动作 `forget/memory`。
+从第 90 天起，每次执行衰减都重新判断是否需要遗忘，即使第 90 天的任务已记录。若摘要已是 NULL 且没有任何 `deleted IS NULL` 的字段（永久字段若还在会阻止这一步），则调用 `_forget`，动作 `forget/memory`。
 
 要点：
 
@@ -156,16 +166,36 @@
 
 ## 5. 票据（tickets）
 
-- 由 `field_catalog` 签发（需要 `memory:read_pinned`，且摘要当时 live、version 匹配）。
+- `field_catalog` 同时返回短期点与约束，`issue_detail_ticket` 只签发票据。两者都需要 `memory:read_pinned`、当前可见的摘要与匹配的 version。
 - 票只覆盖**非永久**且调用者可见、depth ≤ `max_depth` 的字段。永久字段走 `permanent_field_catalog` / `read_permanent_details`。
 - 票存在**进程内内存**（`MemoryService._tickets`），带 `threading.Lock`。不写库，多进程/多实例不共享。
 - 过期用 `time.monotonic() + 5` 秒，**不**使用业务时间 `now=`。用 `now=` 把业务时钟拨到未来，票仍可能有效。
 - 绑定 `access.location`（owner, session, project），不绑定权限集合。打开时会再次检查 `_summary_live` 与字段 permission。
-- 当前实现：**不一次性消费**；5 秒内可反复打开子集键。查找失败（过期、location 不符、键超出票面）时返回 None；**0.4.1 起过期票在 `_ticket_for` 查找时从字典剔除**（抑制缓慢泄漏）。
+- 当前实现：**不一次性消费**；5 秒内可反复打开子集键。查找失败（过期、location 不符、键超出票面）时返回 None；签发时在锁内按顺序清理已到期票据，查找时也会移除命中的过期票。
 - 确认或其它导致 `version` 变化的操作会使票失效（`_open_ticket` 校验 version）。
 - `open_details` / `retrieve_locked` 不再要求 `memory:read_pinned`，持票即可。`retrieve_locked` 在票无效时仍返回短时 point 与约束。
 
 ---
+
+### 事务与导入约定
+
+```python
+from layered_memory import Access, Draft, MemoryService
+
+svc = MemoryService("memory.db")
+access = Access("u", "s", None, frozenset({"conversation:write", "memory:write"}))
+with svc.atomic() as tx:
+    point = tx.record_point(access, "午饭", "猪脚饭", source_key="lunch-1")
+    admission = tx.consolidate(access, point, Draft("午饭选猪脚饭", "lunch-1"), admission_score=1)
+    if admission.status == "rejected":
+        raise ValueError("摘要未获准入")
+```
+
+- 只有通过 `tx` 调用的操作参加本次 SQLite 写事务。块正常退出时提交，异常退出时回滚。服务返回的 `None`、`False`、`rejected` 不会自动抛异常，调用者可以像上例一样决定是否回滚。
+- `tx.atomic()` 用保存点支持嵌套。事务句柄只在创建线程和当前块内有效，拥有独立票据池，退出后票据失效。事务期间会占用 SQLite 写锁，避免在块内等待外部输入或通过原句柄另开写事务。
+- `batch.import_jsonl(svc, access, stream, atomic=True)` 统一将写入失败、准入拒绝和版本未命中视为错误，搜索无匹配仍然成功。加 `stop_on_error=False` 可继续检查，其余行只看到成功行的写入和占位符。默认逐行模式保留原有服务返回值语义。
+- `dry_run=True` 优先于 `atomic`，始终回滚。Python 和 Web 直接在事务中预演。CLI 先用 SQLite backup 创建临时副本，避免初始化时创建或升级目标库，需要可容纳副本的临时空间。预演与正式导入之间数据库可能变化，执行时会重新校验。
+- `POST /api/batch/import` 接受字符串 `jsonl` 和可选布尔值 `atomic`、`dry_run`、`continue_on_error`。HTTP 200 仅表示请求处理完成，请检查 `errors`、`rolled_back`、`applied` 和各行结果。
 
 ## 6. 已知不变量（实现必须保持）
 

@@ -2,13 +2,89 @@
 
 From user zip `upstream-fixed-layered-memory.zip` through local overnight track (Asia/Shanghai 2026-12-04 → 2026-12-05), morning footgun fixes, and cross-platform CI portability polish.
 
-## Optional MCP stdio server (0.4.2)
+## Unreleased
 
-Additive sidecar only; **`upstream/` and `service.py` SHA-256 pins, Schema v4 layout, public API, and reserved defaults unchanged**.
+- Added optional zero-dependency MCP JSON-RPC 2.0 stdio server `layered_memory.mcp_stdio` (`layered-memory-mcp`) with server-bound `Access`, `--read-only`, tools, read-only resources (`memory://stats`, `memory://recent`, `memory://item/<id>`), and recall/capture prompts. Resources hydrate through `get_memory` and never return field values. `memory_decay_preview` now uses public `preview_decay`. Added 35 MCP regression tests, bringing the suite to 368.
+- Fixed StudyGlossary term-cache invalidation for same-length WAL/in-place updates by hashing sidecar bytes instead of relying on mtime/size/header counters that can stay unchanged after a fast checkpoint.
+- Added local, unencrypted SQLite backups for all owners with optional StudyLedger data. The new `layered-memory-backup` command creates WAL-aware snapshots, verifies digests and integrity, and restores into a new directory. See the [operator guide](docs/OPERATIONS.md).
+- Added `preview_decay`, a read-only service mode, `decay --dry-run` and `--expect-plan`. Both local consoles now preview manual decay and check for changes before applying it. Direct execution remains available for existing callers.
+- Added scoped SQLite transactions through `MemoryService.atomic()`, nested savepoints and isolated transaction tickets. CLI, JSONL, console and StudyLedger capture now roll back the point when admission raises an exception.
+- Added `import --atomic`, `--dry-run` and matching console actions. Both modes treat service misses as errors. Row failure discards pending placeholders. Replay rejects ambiguous booleans and non-integer IDs and versions.
+- Export performs at most one full search, preserves L1 redaction, separates pinned and ticketed fields and reports failed detail reads. Standard output uses one JSON object per line. File output uses atomic replacement and rejects links and live SQLite paths.
+- Added `issue_detail_ticket` for callers that do not need search context. Issuance reclaims unused expired tickets. Decay rechecks empty memories after day 90 when the last pinned content expires.
+- StudyLedger tracks quiz versions, refreshes automatic concepts after edits, preserves custom concepts and serializes schedule updates. Existing sidecars upgrade on open. Historical unversioned passes require a new attempt before ordinary confirmation. See [migration details](docs/STUDYLEDGER.md#纠错复习与旧库升级).
+- Course transfer filters public fields independently per card and strips protected catalog entries. Expired fields no longer suppress other valid fields.
+- Added 84 regression tests, bringing the suite to 333. Primary schema v4, package version 0.4.2 and the original upstream file are unchanged.
+
+## Mobile-first UI upgrade, personalized Settings tab, deep audit fixes & PR #11 memos (0.4.2)
+
+Additive bug fixes, interactive UI & mobile micro-framework upgrade, personalized Settings tab, and PR #11 memo cleanups only; **`upstream/` and `service.py` SHA-256 pins, Schema v4 layout, public API, and reserved defaults unchanged**.
+
+### Fixed
+- `study_guardrail.py`: `capture_note` handles deduplicated/retried captures idempotently without `IntegrityError` (`deduplicated=True`) and rejects empty stripped `canonical_key`/`question`/`summary`; `correct_note` persists already-committed summary correction logs even when a later `detail_updates` key fails (`partial_error`); `submit_recall_attempt` validates `pass_threshold` is finite within `[0.0, 1.0]` (rejecting booleans); `_build_card_dict` syncs `forgotten` when a card is forgotten directly via `MemoryService`/CLI.
+- `study_glossary.py`: `export_course_bundle` strips `reflection` and permission-gated fields from both `memories` and `import_ops` and preserves `canonical_key`; `import_course_bundle` validates `course_id` match when present and registers imported records into sidecar `study_cards` / `review_schedule` with derived fallback concepts (`registered_cards`).
+- `study_relay.py`: `export_delta_packet` preserves `canonical_key`, and `apply_delta_packet` registers imported records into target `study_cards` / `review_schedule` (`registered_cards`) with derived fallback quiz concepts (`_fallback_concepts_from_summary`) so relayed notes appear immediately and cannot be trivially passed with a 1-char answer.
+- `study_web.py` & `web.py`: rejected non-finite `?now=` query parameters (`NaN`, `inf`, `-inf`) with HTTP `400`; hardened `web.py` `_opt_float`/`_resolve_now`/`/api/reset-demo` to reject `bool`/`NaN`/`Inf`; added strict `_req_str`, normalized `allowed_hosts`, bounded `search/hybrid` `limit` (`1..100`), validated `StudyWebApp.__init__` args, and checked persisted `study_cards` in `seed_demo()` across restarts.
+- PR #11 memos: upgraded `StudyGlossary._stat_sig()` to include SQLite header change counter (offset 24..28) and `-wal` stat; extracted shared `write_stdout_utf8` in `study_glossary.py` reused by `study_eval.py` and `study_pilot.py`.
 
 ### Added
-- `src/layered_memory/mcp_stdio.py` (`layered-memory-mcp`, `python -m layered_memory.mcp_stdio`): zero-dependency MCP JSON-RPC 2.0 stdio server wrapping `MemoryService`, with server-bound `Access`, `--read-only`, bounded messages, NDJSON + Content-Length framing, and tools for record/search/get/confirm/forget/decay preview and related public APIs.
-- `tests/test_mcp_stdio.py` (25 tests), bringing suite total to **211** tests; updated `SECURITY.md`, `scripts/verify_all.py`, and `scripts/check_spdx.sh`.
+- `study_guardrail.py` & `study_web.py`: sidecar `study_preferences` table, strict `validate_user_prefs`, and `POST /api/study/preferences` + `POST /api/study/preferences/reset` endpoints (non-sensitive preferences only; synced in bootstrap HTML and `GET /api/study/state`).
+- `study_ui.html`: upgraded mobile-first zero-dependency UI & modular micro-framework with 6th **个性化设置** (`#settings`) tab (4 themes: `light`/`dark`/`sepia`/`high_contrast`, font scaling, density, reduce-motion, compact honesty banner, swipe-nav & FAB toggles, pass threshold slider, auto-confirm toggle, search limit, default source/lecture, device name, Markdown permanent-only default, export JSON & reset), partial DOM card search/filter + OCR draft feedback with one-click typo fix (`#btn-apply-ocr-fix`), live correction char-diff badge, due-first review queue + mastery bar + `Ctrl/Cmd+Enter`, 1-tap glossary alias search & inline edit, relay Copy/Download/JSON-file upload, fixed stale state leaks & silent failure toasts, inline SVG icons, `#bn-due-badge`, `#tb-net`, `#fab-capture`, collapsible offline queue, passive horizontal swipe navigation, sticky translucent mobile topbar, `100dvh`, safe-area insets, `touch-action: manipulation`, and `>= 44px` mobile touch targets.
+- Added 18 regression tests (**249** tests total) and synced docs.
+
+## Cross-platform compatibility & StudyLedger performance polish (0.4.2)
+
+Additive performance, compatibility, and PR #10 memo refinements only; **`upstream/` and `service.py` SHA-256 pins, Schema v4 layout, public API, and reserved defaults unchanged**.
+
+### Performance (200-card / 10-term local Windows 11 Python 3.13.7 benchmark)
+- `study_guardrail.py`: added composite sidecar indexes (`idx_study_cards_owner_course_created`, `idx_review_schedule_owner_course`, `idx_review_attempts_owner_mem_passed`, `idx_review_attempts_owner_mem_id`), batched `_read_memory_rows` (chunked `<= 500`), and batched `forecast_decay` field counts (`get_workspace_snapshot`: `79.07 ms → 10.86 ms`, **7.28x**; `forecast_decay`: `5.12 ms → 1.64 ms`, **3.12x**).
+- `study_relay.py`: batched `_public_field_keys_batch` and `_started_map_batch` for delta and Markdown exports (`export_delta_packet`: `1304.24 ms → 910.84 ms`, **1.43x**).
+- `study_glossary.py`: stat-coherent `(mtime_ns, size)` per-instance term cache with write invalidation (`20x hybrid_search`: `142.35 ms → 136.72 ms`).
+- `study_pilot.py`: cached per-instance HMAC salt bytes (`50x pseudonymize`: `13.27 ms → 0.51 ms`, **26.02x**).
+
+### Compatibility & PR #10 memo polish
+- Added `PRAGMA busy_timeout = 10000;` across all sidecar SQLite connectors, bounded Windows `PermissionError` retry around `FileRelayTransport.publish`'s `os.replace`, and UTF-8 stdout fallback (`_write_stdout_utf8`) for non-UTF-8 Windows consoles in `study_eval.py` and `study_pilot.py`.
+- `web.py` & `study_web.py`: added `make_http_server` / `format_listen_url` supporting IPv6 literal binds (e.g. `::1` -> `http://[::1]:port/`) and safe small-body (`<= 4 KiB`) draining + `Connection: close` on early 403/400 POST rejections to prevent transient Winsock `WinError 10053` resets.
+- `study_ui.html`: cleared `relayExportText`, `pilotSmokeResult`, and `armedEraseId` on course switch; sliced `s.available_courses` before appending; added mobile `font-size: 16px` input rule (iOS auto-zoom fix), `AbortController` fetch timeouts (15s / 45s for smoke), and `Enter`/`Escape` handling on `#input-new-course`.
+- `study_eval.py`: clarified `cold_start_ms` as in-process reopen/init latency under warm OS page cache (`cold_start_note`).
+- Added 6 regression/compatibility tests (**231** tests total) and synced docs.
+
+## StudyLedger PR #9 follow-up hardening, UX polish & docs refresh (0.4.2)
+
+Additive sidecar refinements, UI polish, and documentation only; **`upstream/` and `service.py` SHA-256 pins, Schema v4 layout, public API, and reserved defaults unchanged**.
+
+### Fixed / Hardened
+- `study_ui.html`: stripped sensitive `reflection` before saving drafts to `localStorage` offline queue and added re-entrancy guard (`syncingOffline` + `disabled`) on batch sync.
+- `study_ingest.py`: rejected IPv4-mapped IPv6 addresses (`ip_obj.ipv4_mapped`) in `_is_disallowed_ip` and sanitized `lecture_id` / `source_ref` inside `generate_socratic_hint`.
+- `study_pilot.py`: evaluated 48h closed-book eligibility on unrounded elapsed seconds (`>= 48.0 * 3600.0`) before rounding display hours.
+- `study_web.py`: added strict finite `_opt_float`, `_req_float`, and `_req_int` rejecting JSON booleans (`400`) across numeric endpoints.
+
+### Added
+- `study_relay.py`: `get_last_export_cursor()` + `use_cursor` support in `/api/study/relay/delta-export`.
+- `study_eval.py`: `cold_start_ms` measurement per benchmark DB and optional `--device-model`/`--device-soc`/`--device-ram`/`--device-os` metadata.
+- `study_ui.html`: topbar course workspace switcher & inline new-course creator, side-by-side errata conflict diff cards, incremental relay cursor export controls, and Experiment 3 closed-book quiz + Markdown export form.
+- `docs/STUDYLEDGER.md` and refreshed `README.md` / `REVIEW-INDEX.md` / `SECURITY.md` / `ACCEPTANCE-DRAFT.md` / `docs/PRINCIPLES.md`; added 4 regression tests (**225** tests total).
+
+## StudyLedger stateless ingest, Experiment 3 pilot & mobile PWA (0.4.2)
+
+Additive sidecar modules, CLI, and UI/PWA integration only; **`upstream/` and `service.py` SHA-256 pins, Schema v4 layout, public API, and reserved defaults unchanged**.
+
+### Added
+- `src/layered_memory/study_ingest.py`: privacy desensitization gate (`sanitize_for_stateless_api` scrubbing secrets, emails, phones, ID cards, student IDs, and reflection lines), pluggable `OcrProvider` / `AsrProvider` / `LlmDraftProvider` protocols, offline `LocalHeuristicDraftProvider` with OCR typo detection, hardened opt-in `OpenAICompatibleStatelessProvider` (HTTPS-only, SSRF IP checks, disabled redirects, bounded responses, secret scrubbing), and progressive L1–L3 spoiler-free Socratic hints with deterministic fallback.
+- `src/layered_memory/study_pilot.py` (`layered-memory-pilot`): Experiment 3 de-identified campus pilot telemetry and 48h closed-book A/B harness storing random-salt HMAC-SHA256 participant hashes only (zero raw codes or free-text answers persisted, `p_value=None` descriptive statistics only), plus isolated `synthetic_smoke` mode.
+- Integrated `/manifest.webmanifest` (with `manifest-src 'self'` CSP & `Host` validation), explicit `deployment_mode` badge (`loopback_local` vs `lan_bridge_preliminary`), mobile draft-only `localStorage` offline queue, AI draft extraction card, in-place L1–L3 Socratic hints, and Experiment 3 pilot panel into `study_web.py` and `study_ui.html`.
+- `tests/test_study_ingest.py` (5 tests), `tests/test_study_pilot.py` (4 tests), and +4 `tests/test_study_web.py` tests (**221** tests total); updated `SECURITY.md`, `scripts/verify_all.py`, and `scripts/check_spdx.sh`.
+
+## StudyLedger delta relay & reproducible eval harness (0.4.2)
+
+Additive sidecar modules, CLI, and UI integration only; **`upstream/` and `service.py` SHA-256 pins, Schema v4 layout, public API, and reserved defaults unchanged**.
+
+### Added
+- `src/layered_memory/study_relay.py`: `StudyRelayService` with course-scoped incremental delta packets (`studyledger.delta.v1`, canonical SHA-256 digest via `hmac.compare_digest`, idempotent `packet_id` replay, `record`-only allowlist, tombstoned skip accounting, zero sensitive `reflection` or `scope='user'` leakage), `FileRelayTransport` (path-traversal-safe local transport), and clean Markdown course export (`permanent_only` option).
+- `src/layered_memory/study_eval.py` (`layered-memory-eval`): reproducible isolated evaluation harness comparing `NaiveFlatRagBaseline` vs StudyLedger (OCR recurrence, errata hit rate, cross-course Precision@5, 90d prompt token reduction) with explicit `synthetic_smoke` / `external_corpus` labeling plus SQLite `delete` vs `WAL` scale benchmark.
+- Integrated `/api/study/relay/delta-export`, `/api/study/relay/delta-import`, `/api/study/relay/markdown`, and `/api/study/eval/smoke` into `study_web.py` and `study_ui.html`.
+- `tests/test_study_relay.py` (13 tests), `tests/test_study_eval.py` (7 tests), and +2 `tests/test_study_web.py` tests (**208** tests total); updated `SECURITY.md`, `scripts/verify_all.py`, and `scripts/check_spdx.sh`.
+- PR #7 review hardening: moved `/api/study/eval/smoke` outside global `StudyWebApp._lock` and enabled temp-only WAL + `synchronous=NORMAL` in `run_controlled_eval` (fixing Windows NTFS HTTP timeout); widened `test_eval_smoke_endpoint_is_isolated_from_live_db` timeout to `30s`; included `packet_id` and `source_device` in `compute_packet_sha256`; enforced strict `course_id` matching in `apply_delta_packet` and skipped writing import history when `errors` is non-empty so partial failures remain retryable; added symlink rejection and atomic temp-file publish in `FileRelayTransport`; escaped Markdown glossary table pipes/newlines; removed unused `StudyStore.markdownExportText`.
 
 ## StudyLedger (Plan B) modules & frontend framework (0.4.2)
 

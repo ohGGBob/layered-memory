@@ -57,8 +57,9 @@ class StudyWebServerTest(unittest.TestCase):
         *,
         headers: dict[str, str] | None = None,
         body: bytes | None = None,
+        timeout: float = 5.0,
     ) -> tuple[int, dict[str, str], dict[str, Any] | str]:
-        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5.0)
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=timeout)
         try:
             conn.request(method, path, body=body, headers=headers or {})
             resp = conn.getresponse()
@@ -416,6 +417,450 @@ class StudyWebServerTest(unittest.TestCase):
             }).encode("utf-8"),
         )
         self.assertEqual(st_bad_alias, 400)
+
+    def test_delta_relay_markdown_and_tamper_rejection_endpoints(self) -> None:
+        app, port = self._start_server(seed_demo=True)
+        h = {"X-LM-Operator-Token": app.operator_token, "Content-Type": "application/json"}
+
+        # Export delta packet
+        st_exp, _, exp_res = self._req(
+            port,
+            "POST",
+            "/api/study/relay/delta-export",
+            headers=h,
+            body=json.dumps({"source_device": "phone-qa", "packet_id": "pkt-web-1"}).encode("utf-8"),
+        )
+        self.assertEqual(st_exp, 200)
+        assert isinstance(exp_res, dict)
+        packet = exp_res["result"]
+        self.assertEqual(packet["format"], "studyledger.delta.v1")
+        self.assertNotIn("trap", json.dumps(packet, ensure_ascii=False))
+
+        # Tampered packet rejected with 400
+        tampered = json.loads(json.dumps(packet))
+        tampered["import_ops"][0]["summary"] = "tampered summary"
+        st_bad, _, _ = self._req(
+            port,
+            "POST",
+            "/api/study/relay/delta-import",
+            headers=h,
+            body=json.dumps({"packet": tampered}).encode("utf-8"),
+        )
+        self.assertEqual(st_bad, 400)
+
+        # Cross-course import rejected with 400
+        st_course_mismatch, _, _ = self._req(
+            port,
+            "POST",
+            "/api/study/relay/delta-import",
+            headers=h,
+            body=json.dumps({"course": "CS-OTHER", "packet": packet}).encode("utf-8"),
+        )
+        self.assertEqual(st_course_mismatch, 400)
+
+        # Valid delta import succeeds and second call is idempotent
+        st_imp1, _, imp1 = self._req(
+            port,
+            "POST",
+            "/api/study/relay/delta-import",
+            headers=h,
+            body=json.dumps({"packet": packet}).encode("utf-8"),
+        )
+        self.assertEqual(st_imp1, 200)
+        assert isinstance(imp1, dict)
+        self.assertFalse(imp1["result"]["already_applied"])
+
+        st_imp2, _, imp2 = self._req(
+            port,
+            "POST",
+            "/api/study/relay/delta-import",
+            headers=h,
+            body=json.dumps({"packet": packet}).encode("utf-8"),
+        )
+        self.assertEqual(st_imp2, 200)
+        assert isinstance(imp2, dict)
+        self.assertTrue(imp2["result"]["already_applied"])
+
+        # Markdown export excludes sensitive reflection
+        st_md, _, md_res = self._req(
+            port,
+            "POST",
+            "/api/study/relay/markdown",
+            headers=h,
+            body=json.dumps({"permanent_only": False}).encode("utf-8"),
+        )
+        self.assertEqual(st_md, 200)
+        assert isinstance(md_res, dict)
+        self.assertNotIn("trap", md_res["result"]["markdown"])
+        self.assertIn("[演示数据]", md_res["result"]["markdown"])
+
+    def test_eval_smoke_endpoint_is_isolated_from_live_db(self) -> None:
+        app, port = self._start_server(seed_demo=True)
+        h = {"X-LM-Operator-Token": app.operator_token, "Content-Type": "application/json"}
+
+        _, _, before_state = self._req(port, "GET", "/api/study/state", headers=h)
+        assert isinstance(before_state, dict)
+        before_count = len(before_state["cards"])
+
+        st_ev, _, ev_res = self._req(
+            port, "POST", "/api/study/eval/smoke", headers=h, body=b"{}", timeout=30.0
+        )
+        self.assertEqual(st_ev, 200)
+        assert isinstance(ev_res, dict)
+        report = ev_res["result"]["report"]
+        self.assertEqual(report["corpus_origin"], "synthetic_smoke")
+        self.assertIn("SYNTHETIC SMOKE", report["honesty_notice"])
+
+        _, _, after_state = self._req(port, "GET", "/api/study/state", headers=h)
+        assert isinstance(after_state, dict)
+        self.assertEqual(len(after_state["cards"]), before_count)
+
+    def test_manifest_webmanifest_csp_and_host_guard(self) -> None:
+        app, port = self._start_server()
+        st_idx, hdrs, html = self._req(port, "GET", "/")
+        self.assertEqual(st_idx, 200)
+        self.assertIn("manifest-src 'self'", hdrs.get("content-security-policy", ""))
+        self.assertIsInstance(html, str)
+        self.assertIn("/manifest.webmanifest", html)
+
+        st_ok, m_hdrs, manifest = self._req(port, "GET", "/manifest.webmanifest")
+        self.assertEqual(st_ok, 200)
+        self.assertIn("application/manifest+json", m_hdrs.get("content-type", ""))
+        assert isinstance(manifest, dict)
+        self.assertEqual(manifest["short_name"], "StudyLedger")
+
+        st_evil, _, _ = self._req(port, "GET", "/manifest.webmanifest", headers={"Host": "evil.example"})
+        self.assertEqual(st_evil, 403)
+
+    def test_ingest_draft_and_socratic_hint_endpoints(self) -> None:
+        app, port = self._start_server(seed_demo=True)
+        h = {"X-LM-Operator-Token": app.operator_token, "Content-Type": "application/json"}
+
+        st_d, _, dres = self._req(
+            port,
+            "POST",
+            "/api/study/ingest/draft",
+            headers=h,
+            body=json.dumps({
+                "raw_text": "缺页中段发生时调入页面，联系 13800138000",
+                "source_type": "ocr_board",
+            }).encode("utf-8"),
+        )
+        self.assertEqual(st_d, 200)
+        assert isinstance(dres, dict)
+        self.assertEqual(dres["result"]["canonical_key"], "page-fault")
+        self.assertEqual(dres["result"]["desensitization"]["redaction_count"], 1)
+        self.assertNotIn("13800138000", dres["result"]["sanitized_preview"])
+
+        _, _, state = self._req(port, "GET", "/api/study/state", headers=h)
+        assert isinstance(state, dict)
+        pf = [c for c in state["cards"] if c["canonical_key"] == "page-fault"][0]
+
+        for lvl in (1, 2):
+            st_h, _, hres = self._req(
+                port,
+                "POST",
+                "/api/study/quiz/hint",
+                headers=h,
+                body=json.dumps({"memory_id": pf["memory_id"], "hint_level": lvl}).encode("utf-8"),
+            )
+            self.assertEqual(st_h, 200)
+            assert isinstance(hres, dict)
+            self.assertTrue(hres["result"]["answer_hidden"])
+            self.assertNotIn("trap", hres["result"]["hint_text"])
+
+        st_bad, _, _ = self._req(
+            port,
+            "POST",
+            "/api/study/quiz/hint",
+            headers=h,
+            body=json.dumps({"memory_id": pf["memory_id"], "hint_level": 4}).encode("utf-8"),
+        )
+        self.assertEqual(st_bad, 400)
+
+    def test_pilot_endpoints_and_isolated_smoke(self) -> None:
+        app, port = self._start_server(seed_demo=True)
+        h = {"X-LM-Operator-Token": app.operator_token, "Content-Type": "application/json"}
+
+        _, _, before_state = self._req(port, "GET", "/api/study/state", headers=h)
+        assert isinstance(before_state, dict)
+        before_count = len(before_state["cards"])
+        pf = [c for c in before_state["cards"] if c["canonical_key"] == "page-fault"][0]
+
+        st_enr, _, enr = self._req(
+            port,
+            "POST",
+            "/api/study/pilot/enroll",
+            headers=h,
+            body=json.dumps({"participant_code": "CAMPUS-WEB-01"}).encode("utf-8"),
+        )
+        self.assertEqual(st_enr, 200)
+        assert isinstance(enr, dict)
+        ph = enr["result"]["participant_hash"]
+
+        st_ev, _, _ = self._req(
+            port,
+            "POST",
+            "/api/study/pilot/event",
+            headers=h,
+            body=json.dumps({"participant_hash": ph, "event_type": "correction_completed", "duration_sec": 12.5}).encode("utf-8"),
+        )
+        self.assertEqual(st_ev, 200)
+
+        st_q, _, qres = self._req(
+            port,
+            "POST",
+            "/api/study/pilot/quiz",
+            headers=h,
+            body=json.dumps({
+                "participant_hash": ph,
+                "memory_id": pf["memory_id"],
+                "response_text": "磁盘调入 更新页表",
+                "study_ts": app.current_now - 50 * 3600.0,
+                "quiz_ts": app.current_now,
+            }).encode("utf-8"),
+        )
+        self.assertEqual(st_q, 200)
+        assert isinstance(qres, dict)
+        self.assertTrue(qres["result"]["eligible_48h"])
+
+        st_rpt, _, rpt_res = self._req(port, "POST", "/api/study/pilot/report", headers=h, body=b"{}")
+        self.assertEqual(st_rpt, 200)
+        assert isinstance(rpt_res, dict)
+        self.assertEqual(rpt_res["result"]["report"]["data_origin"], "pilot_recorded")
+        self.assertIsNone(rpt_res["result"]["report"]["p_value"])
+
+        st_sm, _, sm_res = self._req(
+            port, "POST", "/api/study/pilot/smoke", headers=h, body=b"{}", timeout=30.0
+        )
+        self.assertEqual(st_sm, 200)
+        assert isinstance(sm_res, dict)
+        self.assertEqual(sm_res["result"]["report"]["data_origin"], "synthetic_smoke")
+        self.assertIn("SYNTHETIC SMOKE", sm_res["result"]["report"]["honesty_notice"])
+
+        _, _, after_state = self._req(port, "GET", "/api/study/state", headers=h)
+        assert isinstance(after_state, dict)
+        self.assertEqual(len(after_state["cards"]), before_count)
+
+    def test_deployment_mode_bootstrap_and_state(self) -> None:
+        tmp = tempfile.TemporaryDirectory(prefix="lm-study-lan-test-")
+        self.addCleanup(tmp.cleanup)
+        app = StudyWebApp(
+            Path(tmp.name) / "lan.db",
+            allowed_hosts=frozenset({"127.0.0.1", "localhost", "study.lan"}),
+            deployment_mode="lan_bridge_preliminary",
+        )
+        server = ThreadingHTTPServer(("127.0.0.1", 0), make_study_handler(app))
+        port = int(server.server_address[1])
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(thread.join, 2.0)
+        self.addCleanup(server.shutdown)
+
+        st_idx, _, html = self._req(port, "GET", "/")
+        self.assertEqual(st_idx, 200)
+        self.assertIsInstance(html, str)
+        self.assertIn("lan_bridge_preliminary", html)
+
+        st_s, _, state = self._req(
+            port, "GET", "/api/study/state", headers={"X-LM-Operator-Token": app.operator_token}
+        )
+        self.assertEqual(st_s, 200)
+        assert isinstance(state, dict)
+        self.assertEqual(state["deployment_mode"], "lan_bridge_preliminary")
+
+    def test_strict_boolean_rejection_and_courses_and_relay_cursor(self) -> None:
+        app, port = self._start_server(seed_demo=True)
+        h = {"X-LM-Operator-Token": app.operator_token, "Content-Type": "application/json"}
+
+        _, _, state = self._req(port, "GET", "/api/study/state", headers=h)
+        assert isinstance(state, dict)
+        self.assertIn("CS-OS-2026Fall", state["available_courses"])
+        self.assertEqual(state["last_export_until_ts"], 0.0)
+        pf = [c for c in state["cards"] if c["canonical_key"] == "page-fault"][0]
+
+        # JSON booleans must be rejected with 400 (never coerced to 1/1.0)
+        for path, body_obj in (
+            ("/api/study/quiz/hint", {"memory_id": pf["memory_id"], "hint_level": True}),
+            ("/api/study/pilot/quiz", {"participant_hash": "deadbeef", "memory_id": pf["memory_id"], "response_text": "x", "study_ts": True}),
+            ("/api/study/correct", {"memory_id": pf["memory_id"], "version": True, "new_summary": "x"}),
+            ("/api/study/clock", {"advance_days": True}),
+        ):
+            st, _, _ = self._req(port, "POST", path, headers=h, body=json.dumps(body_obj).encode("utf-8"))
+            self.assertEqual(st, 400, msg=f"{path} should reject bool")
+
+        # Export delta advances cursor and use_cursor skips already-exported unchanged notes
+        st_e1, _, e1 = self._req(
+            port, "POST", "/api/study/relay/delta-export", headers=h, body=json.dumps({"use_cursor": True}).encode("utf-8")
+        )
+        self.assertEqual(st_e1, 200)
+        assert isinstance(e1, dict)
+        self.assertGreaterEqual(len(e1["result"]["import_ops"]), 1)
+
+        _, _, state_after = self._req(port, "GET", "/api/study/state", headers=h)
+        assert isinstance(state_after, dict)
+        self.assertGreater(state_after["last_export_until_ts"], 0.0)
+
+        # Export immediately again at the exact same timestamp -> must skip items created at <= cursor
+        st_e_same, _, e_same = self._req(
+            port, "POST", "/api/study/relay/delta-export", headers=h, body=json.dumps({"use_cursor": True}).encode("utf-8")
+        )
+        self.assertEqual(st_e_same, 200)
+        assert isinstance(e_same, dict)
+        self.assertEqual(len(e_same["result"]["import_ops"]), 0)
+
+        self._req(port, "POST", "/api/study/clock", headers=h, body=json.dumps({"advance_days": 1}).encode("utf-8"))
+        st_e2, _, e2 = self._req(
+            port, "POST", "/api/study/relay/delta-export", headers=h, body=json.dumps({"use_cursor": True}).encode("utf-8")
+        )
+        self.assertEqual(st_e2, 200)
+        assert isinstance(e2, dict)
+        self.assertEqual(e2["result"]["since_ts"], state_after["last_export_until_ts"])
+        self.assertEqual(len(e2["result"]["import_ops"]), 0)
+
+    def test_study_ui_compat_guards_and_memo_fixes(self) -> None:
+        app, port = self._start_server()
+        st, _, html = self._req(port, "GET", "/")
+        self.assertEqual(st, 200)
+        assert isinstance(html, str)
+        self.assertIn("s.available_courses.slice()", html)
+        self.assertIn('StudyStore.relayExportText = "";', html)
+        self.assertIn("StudyStore.pilotSmokeResult = null;", html)
+        self.assertIn("StudyStore.armedEraseId = null;", html)
+        self.assertIn("font-size: 16px;", html)
+        self.assertIn("AbortController", html)
+
+    def test_state_rejects_non_finite_now_query(self) -> None:
+        app, port = self._start_server()
+        h = {"X-LM-Operator-Token": app.operator_token}
+        for bad_now in ("nan", "inf", "-inf"):
+            st, _, body = self._req(port, "GET", f"/api/study/state?now={bad_now}", headers=h)
+            self.assertEqual(st, 400, msg=bad_now)
+            assert isinstance(body, dict)
+            self.assertEqual(body["type"], "ValueError")
+
+    def test_mobile_ui_upgrade_elements_present(self) -> None:
+        app, port = self._start_server()
+        st, _, html = self._req(port, "GET", "/")
+        self.assertEqual(st, 200)
+        assert isinstance(html, str)
+        for token in (
+            'id="tb-net"',
+            'id="bn-due-badge"',
+            'id="fab-capture"',
+            "touch-action: manipulation",
+            "min-height: 44px",
+            "100dvh",
+            "data-filter=",
+            "StudyNet",
+            "touchstart",
+        ):
+            self.assertIn(token, html)
+
+    def test_preferences_endpoints_bootstrap_state_and_strict_validation(self) -> None:
+        app, port = self._start_server()
+        h = {"X-LM-Operator-Token": app.operator_token, "Content-Type": "application/json"}
+
+        st_idx, _, html = self._req(port, "GET", "/")
+        self.assertEqual(st_idx, 200)
+        assert isinstance(html, str)
+        self.assertIn('"preferences"', html)
+
+        st_upd, _, upd = self._req(
+            port,
+            "POST",
+            "/api/study/preferences",
+            headers=h,
+            body=json.dumps({
+                "preferences": {
+                    "theme": "sepia",
+                    "pass_threshold": 0.8,
+                    "device_name": "qa-tablet",
+                    "compact_banner": True,
+                }
+            }).encode("utf-8"),
+        )
+        self.assertEqual(st_upd, 200)
+        assert isinstance(upd, dict)
+        self.assertEqual(upd["result"]["theme"], "sepia")
+        self.assertEqual(upd["result"]["pass_threshold"], 0.8)
+        self.assertEqual(upd["result"]["device_name"], "qa-tablet")
+
+        st_state, _, state = self._req(port, "GET", "/api/study/state", headers=h)
+        self.assertEqual(st_state, 200)
+        assert isinstance(state, dict)
+        self.assertEqual(state["preferences"]["theme"], "sepia")
+        self.assertTrue(state["preferences"]["compact_banner"])
+
+        for bad_body in (
+            {"preferences": "not-an-object"},
+            {"preferences": {"theme": "invalid"}},
+            {"preferences": {"pass_threshold": True}},
+            {"preferences": {"search_limit": 99}},
+        ):
+            st_bad, _, _ = self._req(
+                port, "POST", "/api/study/preferences", headers=h, body=json.dumps(bad_body).encode("utf-8")
+            )
+            self.assertEqual(st_bad, 400, msg=str(bad_body))
+
+        st_rst, _, rst = self._req(port, "POST", "/api/study/preferences/reset", headers=h, body=b"{}")
+        self.assertEqual(st_rst, 200)
+        assert isinstance(rst, dict)
+        self.assertEqual(rst["result"]["theme"], "light")
+        self.assertEqual(rst["result"]["pass_threshold"], 0.6)
+
+    def test_strict_required_string_and_limit_validation(self) -> None:
+        app, port = self._start_server()
+        h = {"X-LM-Operator-Token": app.operator_token, "Content-Type": "application/json"}
+        for path, body in (
+            ("/api/study/capture", {"question": "   ", "raw_transcript": "r", "summary": "s", "canonical_key": "k"}),
+            ("/api/study/capture", {"question": ["bad"], "raw_transcript": "r", "summary": "s", "canonical_key": "k"}),
+            ("/api/study/glossary/upsert", {"canonical_key": "k", "term": "   "}),
+            ("/api/study/search/hybrid", {"query": "tlb", "limit": 0}),
+            ("/api/study/search/hybrid", {"query": "tlb", "limit": 101}),
+            ("/api/study/ingest/draft", {"raw_text": "   "}),
+        ):
+            st, _, _ = self._req(port, "POST", path, headers=h, body=json.dumps(body).encode("utf-8"))
+            self.assertEqual(st, 400, msg=f"{path} {body}")
+
+    def test_seed_demo_persists_across_restart_and_returns_course(self) -> None:
+        tmp = tempfile.TemporaryDirectory(prefix="lm-study-seed-persist-")
+        self.addCleanup(tmp.cleanup)
+        db_path = Path(tmp.name) / "persist.db"
+
+        app1 = StudyWebApp(db_path, initial_now=100.0 * DAY)
+        r1 = app1.seed_demo()
+        self.assertFalse(r1["already_seeded"])
+        self.assertEqual(r1["course"], app1.default_course)
+
+        # New StudyWebApp instance on same DB must detect existing demo seed
+        app2 = StudyWebApp(db_path, initial_now=100.0 * DAY)
+        r2 = app2.seed_demo()
+        self.assertTrue(r2["already_seeded"])
+        self.assertEqual(r2["course"], app2.default_course)
+
+    def test_settings_tab_and_interactive_ui_elements_present(self) -> None:
+        app, port = self._start_server()
+        st, _, html = self._req(port, "GET", "/")
+        self.assertEqual(st, 200)
+        assert isinstance(html, str)
+        for token in (
+            'data-route="settings"',
+            'html[data-theme="dark"]',
+            'html[data-theme="sepia"]',
+            'html[data-theme="high_contrast"]',
+            'id="input-card-search"',
+            'id="draft-feedback-slot"',
+            'id="btn-apply-ocr-fix"',
+            'id="correct-diff-badge"',
+            'id="btn-copy-relay"',
+            'id="btn-download-relay"',
+            'id="btn-upload-relay-file"',
+            'id="btn-save-settings"',
+            'id="btn-reset-settings"',
+        ):
+            self.assertIn(token, html)
 
 
 if __name__ == "__main__":

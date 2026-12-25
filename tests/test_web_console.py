@@ -15,7 +15,14 @@ from io import StringIO
 from pathlib import Path
 
 from layered_memory import DAY
-from layered_memory.web import MemoryWebApp, main as web_main, make_handler, resolve_allowed_hosts
+from layered_memory.web import (
+    MemoryWebApp,
+    format_listen_url,
+    main as web_main,
+    make_handler,
+    make_http_server,
+    resolve_allowed_hosts,
+)
 
 
 class WebConsoleSecurityAndApiTests(unittest.TestCase):
@@ -601,6 +608,46 @@ class WebConsoleSecurityAndApiTests(unittest.TestCase):
             resolve_allowed_hosts("0.0.0.0", ["ops.internal:8765"])
         with self.assertRaises(ValueError):
             resolve_allowed_hosts("0.0.0.0", ["bad host"])
+
+    def test_format_listen_url_and_ipv6_server_binding(self) -> None:
+        self.assertEqual(format_listen_url("127.0.0.1", 8765), "http://127.0.0.1:8765/")
+        self.assertEqual(format_listen_url("0.0.0.0", 8765), "http://127.0.0.1:8765/")
+        self.assertEqual(format_listen_url("::1", 8765), "http://[::1]:8765/")
+        self.assertEqual(format_listen_url("::", 8765), "http://[::1]:8765/")
+
+        app = MemoryWebApp(self.db_path)
+        try:
+            srv = make_http_server("::1", 0, make_handler(app))
+        except OSError as exc:
+            self.skipTest(f"IPv6 loopback unavailable in this environment: {exc}")
+        try:
+            self.assertEqual(srv.address_family, socket.AF_INET6)
+            port = int(srv.server_address[1])
+            self.assertEqual(format_listen_url("::1", port), f"http://[::1]:{port}/")
+        finally:
+            srv.server_close()
+
+    def test_web_state_rejects_non_finite_now_query(self) -> None:
+        app = MemoryWebApp(self.db_path)
+        host, port, _ = self._start_http(app)
+        tok = app.operator_token
+        for bad_now in ("nan", "inf", "-inf"):
+            code, res = self._http_json(host, port, f"/api/state?now={bad_now}", token=tok)
+            self.assertEqual(code, 400, msg=bad_now)
+            self.assertEqual(res["type"], "ValueError")
+
+    def test_post_clock_rejects_non_finite_and_bool_now(self) -> None:
+        app = MemoryWebApp(self.db_path)
+        host, port, _ = self._start_http(app)
+        tok = app.operator_token
+        orig_now = app.current_now
+        for bad_now in ("nan", "inf", "-inf", True, False):
+            code, res = self._http_json(
+                host, port, "/api/clock", method="POST", token=tok, payload={"now": bad_now}
+            )
+            self.assertEqual(code, 400, msg=repr(bad_now))
+            self.assertEqual(res["type"], "ValueError")
+        self.assertEqual(app.current_now, orig_now)
 
 
 if __name__ == "__main__":

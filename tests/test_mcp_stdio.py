@@ -179,6 +179,8 @@ class McpStdioUnitTests(unittest.TestCase):
         self.assertEqual(init["protocolVersion"], "2025-03-26")
         self.assertEqual(init["serverInfo"]["name"], "layered-memory")
         self.assertIn("tools", init["capabilities"])
+        self.assertIn("resources", init["capabilities"])
+        self.assertIn("prompts", init["capabilities"])
         self.assertEqual(responses[1]["result"], {})
         names = [tool["name"] for tool in responses[2]["result"]["tools"]]
         for required in (
@@ -461,7 +463,7 @@ class McpStdioUnitTests(unittest.TestCase):
 
     def test_unknown_method(self) -> None:
         messages = self._handshake() + [
-            {"jsonrpc": "2.0", "id": 9, "method": "resources/list"},
+            {"jsonrpc": "2.0", "id": 9, "method": "workspace/unknown"},
         ]
         code, raw, _server = self._serve(_ndjson(messages))
         self.assertEqual(code, 0)
@@ -693,6 +695,246 @@ class McpStdioUnitTests(unittest.TestCase):
         self.assertTrue(config.read_only)
         self.assertEqual(config.access.owner, "u")
 
+    def _record_memory(self, source_key: str, summary: str, **extra: Any) -> dict[str, Any]:
+        arguments = {
+            "question": extra.pop("question", "q"),
+            "answer": extra.pop("answer", "a"),
+            "source_key": source_key,
+            "summary": summary,
+        }
+        arguments.update(extra)
+        messages = self._handshake() + [
+            {
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "tools/call",
+                "params": {"name": "memory_record", "arguments": arguments},
+            }
+        ]
+        code, raw, _server = self._serve(_ndjson(messages))
+        self.assertEqual(code, 0)
+        return _tool_payload(_parse_ndjson(raw)[-1])
+
+    def test_resources_list_and_read_stats_recent_item(self) -> None:
+        recorded = self._record_memory("res-1", "resource summary", fields={"secret": "locked-value"})
+        memory_id = recorded["admission"]["memory_id"]
+        messages = self._handshake() + [
+            {"jsonrpc": "2.0", "id": 2, "method": "resources/list"},
+            {"jsonrpc": "2.0", "id": 3, "method": "resources/templates/list"},
+            {
+                "jsonrpc": "2.0",
+                "id": 4,
+                "method": "resources/read",
+                "params": {"uri": "memory://stats"},
+            },
+            {
+                "jsonrpc": "2.0",
+                "id": 5,
+                "method": "resources/read",
+                "params": {"uri": "memory://recent"},
+            },
+            {
+                "jsonrpc": "2.0",
+                "id": 6,
+                "method": "resources/read",
+                "params": {"uri": f"memory://item/{memory_id}"},
+            },
+        ]
+        code, raw, _server = self._serve(_ndjson(messages))
+        self.assertEqual(code, 0)
+        listed, templates, stats, recent, item = _parse_ndjson(raw)[-5:]
+        uris = [entry["uri"] for entry in listed["result"]["resources"]]
+        self.assertIn("memory://stats", uris)
+        self.assertIn("memory://recent", uris)
+        self.assertIn(f"memory://item/{memory_id}", uris)
+        self.assertEqual(templates["result"]["resourceTemplates"][0]["uriTemplate"], "memory://item/{id}")
+        stats_payload = json.loads(stats["result"]["contents"][0]["text"])
+        self.assertEqual(stats_payload["owner"], "u")
+        self.assertNotIn("secret", json.dumps(stats_payload))
+        recent_payload = json.loads(recent["result"]["contents"][0]["text"])
+        self.assertTrue(any(hit["memory_id"] == memory_id for hit in recent_payload["hits"]))
+        self.assertNotIn("locked-value", recent["result"]["contents"][0]["text"])
+        item_payload = json.loads(item["result"]["contents"][0]["text"])
+        self.assertEqual(item_payload["hit"]["summary"], "resource summary")
+        self.assertNotIn("locked-value", item["result"]["contents"][0]["text"])
+        self.assertNotIn("fields", item_payload)
+        self.assertNotIn("values", item_payload)
+
+    def test_resource_item_respects_scope_expiry_and_permission(self) -> None:
+        svc = MemoryService(self.db)
+        writer = Access("u", "s", "p", frozenset(ALL_PERMS))
+        point = svc.record_point(writer, "q", "hidden-scope", source_key="scope-res", now=NOW)
+        scoped = svc.consolidate(
+            writer, point, Draft("hidden-scope", "scope-res", scope="project"), admission_score=1, now=NOW
+        )
+        locked_point = svc.record_point(writer, "q", "locked", source_key="lock-res", now=NOW)
+        locked = svc.consolidate(
+            writer,
+            locked_point,
+            Draft("locked-sum", "lock-res", permission="memory:confirm"),
+            admission_score=1,
+            now=NOW,
+        )
+        expired_point = svc.record_point(writer, "q", "exp", source_key="exp-res", now=NOW)
+        expired = svc.consolidate(
+            writer,
+            expired_point,
+            Draft("expires-soon", "exp-res", expires_at=NOW + 10),
+            admission_score=1,
+            now=NOW,
+        )
+
+        other = self._handshake() + [
+            {
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "resources/read",
+                "params": {"uri": f"memory://item/{scoped.memory_id}"},
+            },
+            {"jsonrpc": "2.0", "id": 3, "method": "resources/list"},
+        ]
+        code, raw, _server = self._serve(_ndjson(other), project="other")
+        self.assertEqual(code, 0)
+        missing, listed = _parse_ndjson(raw)[-2:]
+        self.assertEqual(missing["error"]["code"], -32602)
+        self.assertNotIn(f"memory://item/{scoped.memory_id}", [r["uri"] for r in listed["result"]["resources"]])
+
+        locked_msgs = self._handshake() + [
+            {
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "resources/read",
+                "params": {"uri": f"memory://item/{locked.memory_id}"},
+            }
+        ]
+        code, raw, _server = self._serve(
+            _ndjson(locked_msgs),
+            permissions=("conversation:read", "memory:read_pinned"),
+        )
+        self.assertEqual(code, 0)
+        self.assertEqual(_parse_ndjson(raw)[-1]["error"]["code"], -32602)
+        self.assertNotIn("locked-sum", raw.decode("utf-8"))
+
+        expired_msgs = self._handshake() + [
+            {
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "resources/read",
+                "params": {"uri": f"memory://item/{expired.memory_id}"},
+            }
+        ]
+        code, raw, _server = self._serve(_ndjson(expired_msgs), now=NOW + 10)
+        self.assertEqual(code, 0)
+        self.assertEqual(_parse_ndjson(raw)[-1]["error"]["code"], -32602)
+
+    def test_resource_read_rejects_access_override_and_unknown_uri(self) -> None:
+        messages = self._handshake() + [
+            {
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "resources/read",
+                "params": {"uri": "memory://stats", "owner": "attacker"},
+            },
+            {
+                "jsonrpc": "2.0",
+                "id": 3,
+                "method": "resources/read",
+                "params": {"uri": "memory://item/../etc/passwd"},
+            },
+            {
+                "jsonrpc": "2.0",
+                "id": 4,
+                "method": "resources/read",
+                "params": {"uri": "file:///etc/passwd"},
+            },
+        ]
+        code, raw, _server = self._serve(_ndjson(messages))
+        self.assertEqual(code, 0)
+        override, traversal, foreign = _parse_ndjson(raw)[-3:]
+        self.assertEqual(override["error"]["code"], -32602)
+        self.assertEqual(traversal["error"]["code"], -32602)
+        self.assertEqual(foreign["error"]["code"], -32602)
+
+    def test_prompts_list_and_get(self) -> None:
+        messages = self._handshake() + [
+            {"jsonrpc": "2.0", "id": 2, "method": "prompts/list"},
+            {
+                "jsonrpc": "2.0",
+                "id": 3,
+                "method": "prompts/get",
+                "params": {"name": "memory_recall", "arguments": {"query": "猪脚饭"}},
+            },
+            {
+                "jsonrpc": "2.0",
+                "id": 4,
+                "method": "prompts/get",
+                "params": {"name": "memory_capture", "arguments": {"topic": "meal"}},
+            },
+            {
+                "jsonrpc": "2.0",
+                "id": 5,
+                "method": "prompts/get",
+                "params": {"name": "no_such_prompt"},
+            },
+        ]
+        code, raw, _server = self._serve(_ndjson(messages))
+        self.assertEqual(code, 0)
+        listed, recall, capture, unknown = _parse_ndjson(raw)[-4:]
+        names = [item["name"] for item in listed["result"]["prompts"]]
+        self.assertEqual(names, ["memory_recall", "memory_capture"])
+        recall_text = recall["result"]["messages"][0]["content"]["text"]
+        self.assertIn("猪脚饭", recall_text)
+        self.assertIn("L1", recall_text)
+        self.assertIn("meal", capture["result"]["messages"][0]["content"]["text"])
+        self.assertEqual(unknown["error"]["code"], -32602)
+
+    def test_notifications_without_id_emit_no_response(self) -> None:
+        messages = self._handshake() + [
+            {"jsonrpc": "2.0", "method": "notifications/cancelled", "params": {"requestId": 1}},
+            {"jsonrpc": "2.0", "method": "notifications/unknown"},
+            {"jsonrpc": "2.0", "id": 2, "method": "ping"},
+        ]
+        code, raw, _server = self._serve(_ndjson(messages))
+        self.assertEqual(code, 0)
+        responses = _parse_ndjson(raw)
+        self.assertEqual(len(responses), 2)
+        self.assertEqual(responses[1]["id"], 2)
+        self.assertEqual(responses[1]["result"], {})
+
+    def test_malformed_jsonrpc_payloads(self) -> None:
+        blob = (
+            b'{"id":1,"method":"ping"}\n'
+            b'{"jsonrpc":"2.0","id":true,"method":"ping"}\n'
+            b'{"jsonrpc":"2.0","id":2}\n'
+            b"\xff\xfe not utf-8\n"
+        )
+        code, raw, _server = self._serve(blob)
+        self.assertEqual(code, 0)
+        responses = _parse_ndjson(raw)
+        self.assertEqual(len(responses), 4)
+        self.assertEqual(responses[0]["error"]["code"], -32600)
+        self.assertEqual(responses[1]["error"]["code"], -32600)
+        self.assertEqual(responses[2]["error"]["code"], -32600)
+        self.assertEqual(responses[3]["error"]["code"], -32700)
+        self.assertNotIn("Traceback", raw.decode("utf-8"))
+
+    def test_crlf_content_length_headers(self) -> None:
+        body = json.dumps(self._handshake()[0], separators=(",", ":")).encode("utf-8")
+        blob = b"Content-Length: " + str(len(body)).encode("ascii") + b"\r\nContent-Type: application/json\r\n\r\n" + body
+        code, raw, _server = self._serve(blob)
+        self.assertEqual(code, 0)
+        responses = _parse_content_length(raw)
+        self.assertEqual(responses[0]["result"]["serverInfo"]["name"], "layered-memory")
+
+    def test_oversized_content_length_rejected(self) -> None:
+        body = b'{"jsonrpc":"2.0","id":1,"method":"ping","params":{"pad":"' + (b"z" * 300) + b'"}}'
+        blob = b"Content-Length: " + str(len(body)).encode("ascii") + b"\r\n\r\n" + body
+        code, raw, _server = self._serve(blob, max_message_bytes=256)
+        self.assertEqual(code, 0)
+        responses = _parse_content_length(raw)
+        self.assertEqual(responses[0]["error"]["code"], -32600)
+        self.assertIn("max_message_bytes", responses[0]["error"]["message"])
+
 
 class McpStdioSubprocessTests(unittest.TestCase):
     def setUp(self) -> None:
@@ -831,6 +1073,72 @@ class McpStdioSubprocessTests(unittest.TestCase):
         self.assertEqual(over.returncode, 0, over.stderr.decode("utf-8", "replace"))
         self.assertEqual(_parse_ndjson(over.stdout)[0]["error"]["code"], -32600)
         self.assertNotIn(b"Traceback", over.stdout + over.stderr)
+
+    def test_subprocess_resources_prompts_crlf_and_notifications(self) -> None:
+        init = {
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": {
+                "protocolVersion": "2025-03-26",
+                "capabilities": {},
+                "clientInfo": {"name": "t", "version": "0"},
+            },
+        }
+        body = json.dumps(init, separators=(",", ":")).encode("utf-8")
+        blob = (
+            b"Content-Length: "
+            + str(len(body)).encode("ascii")
+            + b"\r\n\r\n"
+            + body
+        )
+        # After Content-Length handshake, remaining traffic must stay Content-Length.
+        for message in (
+            {"jsonrpc": "2.0", "method": "notifications/initialized"},
+            {"jsonrpc": "2.0", "method": "notifications/cancelled", "params": {"requestId": 99}},
+            {"jsonrpc": "2.0", "id": 2, "method": "resources/list"},
+            {"jsonrpc": "2.0", "id": 3, "method": "prompts/list"},
+            {
+                "jsonrpc": "2.0",
+                "id": 4,
+                "method": "resources/read",
+                "params": {"uri": "memory://stats"},
+            },
+        ):
+            encoded = json.dumps(message, separators=(",", ":")).encode("utf-8")
+            blob += b"Content-Length: " + str(len(encoded)).encode("ascii") + b"\r\n\r\n" + encoded
+        proc = self._run(blob)
+        self.assertEqual(proc.returncode, 0, proc.stderr.decode("utf-8", "replace"))
+        self.assertNotIn(b"Traceback", proc.stdout + proc.stderr)
+        responses = _parse_content_length(proc.stdout)
+        self.assertEqual(len(responses), 4)
+        self.assertIn("resources", responses[0]["result"]["capabilities"])
+        uris = [entry["uri"] for entry in responses[1]["result"]["resources"]]
+        self.assertIn("memory://stats", uris)
+        names = [item["name"] for item in responses[2]["result"]["prompts"]]
+        self.assertIn("memory_recall", names)
+        stats = json.loads(responses[3]["result"]["contents"][0]["text"])
+        self.assertEqual(stats["owner"], "u")
+
+    def test_subprocess_clean_eof_after_handshake(self) -> None:
+        messages = [
+            {
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "initialize",
+                "params": {
+                    "protocolVersion": "2024-11-05",
+                    "capabilities": {},
+                    "clientInfo": {"name": "t", "version": "0"},
+                },
+            },
+            {"jsonrpc": "2.0", "method": "notifications/initialized"},
+        ]
+        proc = self._run(_ndjson(messages))
+        self.assertEqual(proc.returncode, 0, proc.stderr.decode("utf-8", "replace"))
+        responses = _parse_ndjson(proc.stdout)
+        self.assertEqual(len(responses), 1)
+        self.assertEqual(responses[0]["result"]["protocolVersion"], "2024-11-05")
 
 
 if __name__ == "__main__":

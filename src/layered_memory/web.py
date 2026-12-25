@@ -25,9 +25,12 @@ from __future__ import annotations
 
 import argparse
 import io
+import ipaddress
 import json
+import math
 import re
 import secrets
+import socket
 import sqlite3
 import tempfile
 import threading
@@ -40,8 +43,8 @@ from typing import Any
 from urllib.parse import parse_qs, urlparse
 
 from layered_memory import DAY, Access, Detail, Draft, Hit, MemoryService, Ticket, __version__
-from layered_memory.batch import export_memories, import_jsonl
-from layered_memory.cli import DEFAULT_PERMS, _audit_connect, _audit_memory, _audit_point
+from layered_memory.batch import _audit_connect, export_memories, import_jsonl, import_report
+from layered_memory.cli import DEFAULT_PERMS, _audit_memory, _audit_point
 
 
 LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
@@ -55,6 +58,42 @@ def _normalize_host_label(host: str) -> str:
     if h.startswith("[") and h.endswith("]"):
         h = h[1:-1]
     return h
+
+
+def format_listen_url(actual_host: str, actual_port: int) -> str:
+    """Format an HTTP URL safely for IPv4, wildcard, and IPv6 addresses."""
+    norm = _normalize_host_label(actual_host)
+    if norm in ("0.0.0.0", ""):
+        display = "127.0.0.1"
+    elif norm == "::":
+        display = "[::1]"
+    else:
+        try:
+            ip_obj = ipaddress.ip_address(norm)
+        except ValueError:
+            display = norm
+        else:
+            display = f"[{norm}]" if isinstance(ip_obj, ipaddress.IPv6Address) else norm
+    return f"http://{display}:{int(actual_port)}/"
+
+
+def make_http_server(
+    host: str,
+    port: int,
+    handler_cls: type[BaseHTTPRequestHandler],
+) -> ThreadingHTTPServer:
+    """Create a ThreadingHTTPServer supporting both IPv4 and IPv6 bind hosts."""
+    norm = _normalize_host_label(host)
+    try:
+        ip_obj = ipaddress.ip_address(norm)
+    except ValueError:
+        ip_obj = None
+    if isinstance(ip_obj, ipaddress.IPv6Address):
+        class _IPv6ThreadingHTTPServer(ThreadingHTTPServer):
+            address_family = socket.AF_INET6
+
+        return _IPv6ThreadingHTTPServer((norm, port), handler_cls)
+    return ThreadingHTTPServer((norm, port), handler_cls)
 
 
 def resolve_allowed_hosts(
@@ -149,7 +188,12 @@ def _parse_details(items: Any) -> tuple[Detail, ...]:
 def _opt_float(val: Any) -> float | None:
     if val is None or val == "":
         return None
-    return float(val)
+    if isinstance(val, bool):
+        raise ValueError("numeric parameter must not be a boolean")
+    num = float(val)
+    if not math.isfinite(num):
+        raise ValueError("numeric parameter must be finite")
+    return num
 
 
 def _opt_str(val: Any) -> str | None:
@@ -157,6 +201,40 @@ def _opt_str(val: Any) -> str | None:
         return None
     s = str(val).strip()
     return s if s else None
+
+
+def _decay_request(
+    service: MemoryService,
+    access: Access,
+    payload: dict[str, Any],
+    *,
+    now: float,
+    current_clock: float,
+    project: str | None,
+    session: str | None = None,
+) -> dict[str, Any]:
+    """Preview or apply a plan with identical guards in both local consoles."""
+    dry_run = payload.get("dry_run", False)
+    if not isinstance(dry_run, bool):
+        raise ValueError("dry_run must be a boolean")
+    expected = payload.get("expected_plan_id")
+    if "expected_plan_id" in payload:
+        if not isinstance(expected, str) or not expected.strip():
+            raise ValueError("expected_plan_id must be a non-empty string")
+        if dry_run:
+            raise ValueError("expected_plan_id is only valid when applying a plan")
+    if "expected_clock" in payload and _opt_float(payload["expected_clock"]) != current_clock:
+        raise ValueError("The server clock has changed. Refresh and preview again.")
+
+    if dry_run:
+        result = service.preview_decay(access, now=now, project=project, session=session)
+    else:
+        actions = service.run_decay(
+            access, now=now, project=project, session=session, expected_plan_id=expected,
+        )
+        result = {"now": now, "project": project, "session": session,
+                  "actions": actions, "action_count": len(actions)}
+    return {**result, "dry_run": dry_run}
 
 
 class MemoryWebApp:
@@ -249,7 +327,11 @@ class MemoryWebApp:
     def _resolve_now(self, payload: dict[str, Any]) -> float:
         raw = payload.get("now")
         if raw is not None and raw != "":
+            if isinstance(raw, bool):
+                raise ValueError("now must be a finite number (not boolean)")
             val = float(raw)
+            if not math.isfinite(val):
+                raise ValueError("now must be a finite number")
             self.current_now = val
             return val
         return self.current_now
@@ -414,7 +496,8 @@ class MemoryWebApp:
                     candidate = Path(str(self.db_path) + suffix)
                     if candidate.exists():
                         candidate.unlink()
-                self.current_now = float(payload.get("now", 100 * DAY))
+                reset_now = _opt_float(payload.get("now"))
+                self.current_now = float(100 * DAY) if reset_now is None else reset_now
                 self.service = MemoryService(self.db_path)
                 return {"ok": True, "reset": True, "now": self.current_now}
 
@@ -424,50 +507,76 @@ class MemoryWebApp:
                 return self.run_scenarios(scenario_id, target=target)
 
             access, dropped = self.resolve_access(payload)
+            if path == "/api/decay":
+                at = _opt_float(payload.get("now"))
+                decay = _decay_request(
+                    self.service, access, payload,
+                    now=self.current_now if at is None else at,
+                    current_clock=self.current_now,
+                    # Preserve blank or malformed filters so the service rejects
+                    # them instead of silently expanding the scope of a write.
+                    project=payload.get("only_project"),
+                    session=payload.get("only_session"),
+                )
+                # A future preview must not move the shared clock. Preserve the
+                # console's original clock semantics only on successful writes.
+                if not decay["dry_run"]:
+                    self.current_now = decay["now"]
+                return {
+                    "ok": True,
+                    **decay,
+                    "actions": [
+                        {"memory_id": m_id, "action": act, "target": tgt, "key": k}
+                        for m_id, act, tgt, k in decay["actions"]
+                    ],
+                    "count": decay["action_count"],
+                }
+
             now_val = self._resolve_now(payload)
 
             if path == "/api/record":
-                point_id = self.service.record_point(
-                    access,
-                    str(payload["question"]),
-                    str(payload["answer"]),
-                    source_key=str(payload["source_key"]),
-                    now=now_val,
-                )
-                result: dict[str, Any] = {"ok": True, "point_id": point_id, "dropped_permissions": dropped}
-                summary = _opt_str(payload.get("summary"))
-                if summary is not None:
-                    details = _parse_details(payload.get("details"))
-                    exp_val = _opt_float(
-                        payload.get("expires_at") if "expires_at" in payload else payload.get("expires")
-                    )
-                    draft = Draft(
-                        summary=summary,
-                        fact_key=_opt_str(payload.get("fact_key")) or str(payload["source_key"]),
-                        scope=str(payload.get("scope") or "user"),
-                        kind=str(payload.get("kind") or "fact"),
-                        canonical_key=_opt_str(payload.get("canonical_key")),
-                        permission=_opt_str(payload.get("permission")),
-                        expires_at=exp_val,
-                        valid_from=_opt_float(payload.get("valid_from")),
-                        valid_to=_opt_float(payload.get("valid_to")),
-                        observed_at=_opt_float(payload.get("observed_at")),
-                        details=details,
-                    )
-                    adm = self.service.consolidate(
+                with self.service.atomic() as tx:
+                    point_id = tx.record_point(
                         access,
-                        point_id,
-                        draft,
-                        admission_score=float(payload.get("admission_score", 1.0)),
+                        str(payload["question"]),
+                        str(payload["answer"]),
+                        source_key=str(payload["source_key"]),
                         now=now_val,
                     )
-                    result["admission"] = {
-                        "status": adm.status,
-                        "accepted": adm.memory_id is not None,
-                        "memory_id": adm.memory_id,
-                        "version": adm.version,
-                        "pending_details": list(adm.pending_details),
-                    }
+                    result: dict[str, Any] = {"ok": True, "point_id": point_id, "dropped_permissions": dropped}
+                    summary = _opt_str(payload.get("summary"))
+                    if summary is not None:
+                        details = _parse_details(payload.get("details"))
+                        exp_val = _opt_float(
+                            payload.get("expires_at") if "expires_at" in payload else payload.get("expires")
+                        )
+                        draft = Draft(
+                            summary=summary,
+                            fact_key=_opt_str(payload.get("fact_key")) or str(payload["source_key"]),
+                            scope=str(payload.get("scope") or "user"),
+                            kind=str(payload.get("kind") or "fact"),
+                            canonical_key=_opt_str(payload.get("canonical_key")),
+                            permission=_opt_str(payload.get("permission")),
+                            expires_at=exp_val,
+                            valid_from=_opt_float(payload.get("valid_from")),
+                            valid_to=_opt_float(payload.get("valid_to")),
+                            observed_at=_opt_float(payload.get("observed_at")),
+                            details=details,
+                        )
+                        adm = tx.consolidate(
+                            access,
+                            point_id,
+                            draft,
+                            admission_score=float(payload.get("admission_score", 1.0)),
+                            now=now_val,
+                        )
+                        result["admission"] = {
+                            "status": adm.status,
+                            "accepted": adm.memory_id is not None,
+                            "memory_id": adm.memory_id,
+                            "version": adm.version,
+                            "pending_details": list(adm.pending_details),
+                        }
                 return result
 
             if path == "/api/search":
@@ -637,21 +746,6 @@ class MemoryWebApp:
                 ok = self.service.erase_point_text(access, int(payload["point_id"]), now=now_val)
                 return {"ok": True, "erased": ok}
 
-            if path == "/api/decay":
-                only_proj = _opt_str(payload.get("only_project"))
-                only_sess = _opt_str(payload.get("only_session"))
-                actions = self.service.run_decay(
-                    access, now=now_val, project=only_proj, session=only_sess
-                )
-                return {
-                    "ok": True,
-                    "actions": [
-                        {"memory_id": m_id, "action": act, "target": tgt, "key": k}
-                        for m_id, act, tgt, k in actions
-                    ],
-                    "count": len(actions),
-                }
-
             if path == "/api/audit":
                 mid_opt = _opt_str(payload.get("memory_id"))
                 pid_raw = payload.get("point_id")
@@ -686,22 +780,20 @@ class MemoryWebApp:
                 return {"ok": True, "count": len(rows), "rows": rows, "jsonl": jsonl_text}
 
             if path == "/api/batch/import":
-                jsonl_src = str(payload.get("jsonl") or "")
-                cont = bool(payload.get("continue_on_error", False))
+                jsonl_src = payload.get("jsonl")
+                if not isinstance(jsonl_src, str):
+                    raise ValueError("jsonl must be a string")
+                for key in ("continue_on_error", "atomic", "dry_run"):
+                    if key in payload and not isinstance(payload[key], bool):
+                        raise ValueError(f"{key} must be a boolean")
+                atomic = payload.get("atomic", False)
+                dry_run = payload.get("dry_run", False)
                 results = import_jsonl(
-                    self.service,
-                    access,
-                    io.StringIO(jsonl_src),
-                    now=now_val,
-                    stop_on_error=not cont,
+                    self.service, access, io.StringIO(jsonl_src), now=now_val,
+                    stop_on_error=not payload.get("continue_on_error", False),
+                    atomic=atomic, dry_run=dry_run,
                 )
-                errs = [r for r in results if "error" in r]
-                return {
-                    "ok": True,
-                    "results": results,
-                    "errors": len(errs),
-                    "applied": len(results) - len(errs),
-                }
+                return {"ok": True, **import_report(results, atomic=atomic, dry_run=dry_run)}
 
             raise KeyError(f"Unknown endpoint: {path}")
 
@@ -1101,7 +1193,24 @@ def make_handler(app: MemoryWebApp) -> type[BaseHTTPRequestHandler]:
                     return f"Disallowed Origin: {raw_origin}"
             return None
 
-        def _send_json(self, status: int, data: dict[str, Any]) -> None:
+        def _drain_small_unread_body(self) -> None:
+            """Drain small unread POST bodies (<=4 KiB) before early rejection to prevent Winsock RST."""
+            if self.headers.get("Transfer-Encoding") is not None:
+                return
+            cl_headers = self.headers.get_all("Content-Length")
+            if not cl_headers or len(cl_headers) != 1:
+                return
+            raw_cl = cl_headers[0].strip()
+            if not _DIGITS_RE.fullmatch(raw_cl):
+                return
+            length = int(raw_cl)
+            if 0 < length <= 4096:
+                try:
+                    self.rfile.read(length)
+                except OSError:
+                    pass
+
+        def _send_json(self, status: int, data: dict[str, Any], *, close_conn: bool = False) -> None:
             raw = json.dumps(data, ensure_ascii=False).encode("utf-8")
             self.send_response(status)
             self.send_header("Content-Type", "application/json; charset=utf-8")
@@ -1109,8 +1218,16 @@ def make_handler(app: MemoryWebApp) -> type[BaseHTTPRequestHandler]:
             self.send_header("Cache-Control", "no-store")
             self.send_header("X-Content-Type-Options", "nosniff")
             self.send_header("Referrer-Policy", "no-referrer")
+            if close_conn:
+                self.send_header("Connection", "close")
+                self.close_connection = True
             self.end_headers()
             self.wfile.write(raw)
+            if close_conn:
+                try:
+                    self.wfile.flush()
+                except OSError:
+                    pass
 
         def _send_html(self, status: int, html_text: str) -> None:
             raw = html_text.encode("utf-8")
@@ -1194,6 +1311,8 @@ def make_handler(app: MemoryWebApp) -> type[BaseHTTPRequestHandler]:
                 now_q = qs.get("now", [None])[0]
                 try:
                     now_val = float(now_q) if now_q not in (None, "") else None
+                    if now_val is not None and not math.isfinite(now_val):
+                        raise ValueError("query parameter 'now' must be a finite number")
                     self._send_json(HTTPStatus.OK, app.get_state(session=sess, project=proj, now=now_val))
                 except Exception as exc:
                     self._send_json(
@@ -1206,25 +1325,31 @@ def make_handler(app: MemoryWebApp) -> type[BaseHTTPRequestHandler]:
         def do_POST(self) -> None:  # noqa: N802
             host_err = self._check_host_header()
             if host_err is not None:
-                self._send_json(HTTPStatus.FORBIDDEN, {"ok": False, "error": host_err, "type": "HostError"})
+                self._drain_small_unread_body()
+                self._send_json(HTTPStatus.FORBIDDEN, {"ok": False, "error": host_err, "type": "HostError"}, close_conn=True)
                 return
 
             origin_err = self._check_origin_and_fetch_site()
             if origin_err is not None:
-                self._send_json(HTTPStatus.FORBIDDEN, {"ok": False, "error": origin_err, "type": "OriginError"})
+                self._drain_small_unread_body()
+                self._send_json(HTTPStatus.FORBIDDEN, {"ok": False, "error": origin_err, "type": "OriginError"}, close_conn=True)
                 return
 
             if not _verify_operator_token(self.headers.get("X-LM-Operator-Token"), app.operator_token):
+                self._drain_small_unread_body()
                 self._send_json(
                     HTTPStatus.FORBIDDEN,
                     {"ok": False, "error": "Missing or invalid X-LM-Operator-Token", "type": "CSRFError"},
+                    close_conn=True,
                 )
                 return
 
             payload, body_err = self._read_post_body()
             if body_err is not None or payload is None:
                 status, err_type, err_msg = body_err or (HTTPStatus.BAD_REQUEST, "JSONError", "Invalid body")
-                self._send_json(status, {"ok": False, "error": err_msg, "type": err_type})
+                if err_type == "PayloadTooLargeError":
+                    self._drain_small_unread_body()
+                self._send_json(status, {"ok": False, "error": err_msg, "type": err_type}, close_conn=True)
                 return
 
             parsed = urlparse(self.path)
@@ -1286,7 +1411,8 @@ def main(argv: list[str] | None = None) -> int:
     parser = build_web_parser()
     args = parser.parse_args(argv)
 
-    if args.host not in LOOPBACK_HOSTS and not args.allow_remote:
+    norm_host = _normalize_host_label(args.host)
+    if norm_host not in LOOPBACK_HOSTS and not args.allow_remote:
         parser.error(
             f"Refusing to bind non-loopback host '{args.host}' without --allow-remote (see SECURITY.md)."
         )
@@ -1322,10 +1448,9 @@ def main(argv: list[str] | None = None) -> int:
             app.run_scenarios("l1_search", target="live")
             app.run_scenarios("tickets", target="live")
 
-        server = ThreadingHTTPServer((args.host, args.port), make_handler(app))
-        actual_host, actual_port = server.server_address[0], server.server_address[1]
-        display_host = "127.0.0.1" if actual_host in ("127.0.0.1", "0.0.0.0") else str(actual_host)
-        url = f"http://{display_host}:{actual_port}/"
+        server = make_http_server(norm_host, args.port, make_handler(app))
+        actual_host, actual_port = str(server.server_address[0]), int(server.server_address[1])
+        url = format_listen_url(actual_host, actual_port)
         print(f"Layered Memory Web Acceptance Console v{__version__}")
         print(f"  URL     : {url}")
         print(f"  Database: {app.db_path}")

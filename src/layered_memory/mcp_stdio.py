@@ -3,7 +3,9 @@
 Optional sidecar around ``MemoryService``. ``Access`` is constructed only
 from trusted process flags; tool arguments cannot change owner, session,
 project, or permissions. Stdio speaks newline-delimited JSON (current MCP)
-and Content-Length framing (legacy clients). Standard library only.
+and Content-Length framing (legacy clients, including Windows CRLF).
+Exposes tools plus read-only resources and guidance prompts. Standard
+library only.
 """
 
 # SPDX-License-Identifier: MIT
@@ -13,13 +15,12 @@ from __future__ import annotations
 import argparse
 import json
 import os
-import shutil
 import sqlite3
 import sys
-import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, BinaryIO, Callable, Mapping
+from urllib.parse import unquote, urlparse
 
 from layered_memory import (
     DAY,
@@ -535,7 +536,7 @@ def tool_definitions() -> list[JsonDict]:
         ),
         _tool(
             "memory_decay_preview",
-            "Preview decay actions on a temporary copy of the database. Does not mutate the live file.",
+            "Preview decay actions through MemoryService.preview_decay. Does not mutate the live file.",
             {
                 "only_project": str_prop,
                 "only_session": str_prop,
@@ -554,6 +555,45 @@ def tool_definitions() -> list[JsonDict]:
 
 
 TOOL_INDEX = {item["name"]: item for item in tool_definitions()}
+
+RESOURCE_ITEM_PREFIX = "memory://item/"
+RECENT_RESOURCE_LIMIT = 20
+
+
+def prompt_definitions() -> list[JsonDict]:
+    return [
+        {
+            "name": "memory_recall",
+            "description": (
+                "Guide a recall pass over layered-memory: search first, honor L1 "
+                "summary redaction, then fetch a visible id. Never invent hidden text."
+            ),
+            "arguments": [
+                {
+                    "name": "query",
+                    "description": "Recall query or topic to search for.",
+                    "required": True,
+                }
+            ],
+        },
+        {
+            "name": "memory_capture",
+            "description": (
+                "Guide a capture pass: record a conversation point and optional "
+                "summary without escalating Access or bypassing --read-only."
+            ),
+            "arguments": [
+                {
+                    "name": "topic",
+                    "description": "Short topic or source key for the new memory.",
+                    "required": False,
+                }
+            ],
+        },
+    ]
+
+
+PROMPT_INDEX = {item["name"]: item for item in prompt_definitions()}
 
 
 @dataclass(frozen=True)
@@ -591,6 +631,8 @@ class StdioFramer:
             self._drain_ndjson_line(first)
             raise ProtocolError(INVALID_REQUEST, "message exceeds max_message_bytes")
         line = first.rstrip(b"\r\n")
+        if line.startswith(b"\xef\xbb\xbf"):
+            line = line[3:]
         if not line.strip():
             return self.read_message()
         return line
@@ -834,6 +876,32 @@ class McpMemoryServer:
             return {"tools": tool_definitions()}
         if method == "tools/call":
             return self._tools_call(params)
+        if method == "resources/list":
+            if params not in ({}, None) and not isinstance(params, dict):
+                raise ProtocolError(INVALID_PARAMS, "params must be an object")
+            return {"resources": self._resource_list()}
+        if method == "resources/templates/list":
+            return {
+                "resourceTemplates": [
+                    {
+                        "uriTemplate": "memory://item/{id}",
+                        "name": "memory_item",
+                        "description": (
+                            "Read one summary-live memory by id. Hidden, expired, "
+                            "out-of-scope, or permission-locked memories are omitted."
+                        ),
+                        "mimeType": "application/json",
+                    }
+                ]
+            }
+        if method == "resources/read":
+            return self._resources_read(params)
+        if method == "prompts/list":
+            if params not in ({}, None) and not isinstance(params, dict):
+                raise ProtocolError(INVALID_PARAMS, "params must be an object")
+            return {"prompts": prompt_definitions()}
+        if method == "prompts/get":
+            return self._prompts_get(params)
         raise ProtocolError(METHOD_NOT_FOUND, f"method not found: {method}")
 
     def _initialize(self, params: Any) -> JsonDict:
@@ -846,7 +914,11 @@ class McpMemoryServer:
         self.initialized = True
         return {
             "protocolVersion": self.protocol_version,
-            "capabilities": {"tools": {"listChanged": False}},
+            "capabilities": {
+                "tools": {"listChanged": False},
+                "resources": {"subscribe": False, "listChanged": False},
+                "prompts": {"listChanged": False},
+            },
             "serverInfo": {"name": SERVER_NAME, "version": __version__},
             "instructions": (
                 "layered-memory MCP server. Access is bound at process start; "
@@ -1147,22 +1219,165 @@ class McpMemoryServer:
 
     def _tool_decay_preview(self, args: Mapping[str, Any]) -> JsonDict:
         project, session = self._decay_filters(args)
-        # Permission check happens inside run_decay on the copy as well, but fail
-        # fast against the live Access before touching the filesystem.
-        if "memory:decay_owner" not in self.access.permissions:
-            raise PermissionError("missing permission: memory:decay_owner")
-        source = Path(self.service.path)
-        with tempfile.TemporaryDirectory(prefix="lm-mcp-decay-") as tmp:
-            dest = Path(tmp) / "preview.db"
-            _copy_sqlite(source, dest)
-            preview_svc = MemoryService(dest)
-            actions = preview_svc.run_decay(
-                self.access, now=self._now(), project=project, session=session
-            )
-        payload = self._format_decay(actions)
+        report = self.service.preview_decay(
+            self.access, now=self._now(), project=project, session=session
+        )
+        payload = self._format_decay(report["actions"])
         payload["preview"] = True
         payload["mutated"] = False
+        payload["plan_id"] = report["plan_id"]
+        payload["action_count"] = report["action_count"]
         return payload
+
+    def _resource_list(self) -> list[JsonDict]:
+        resources = [
+            {
+                "uri": "memory://stats",
+                "name": "stats",
+                "description": "Server-bound Access and protocol metadata. No database dump.",
+                "mimeType": "application/json",
+            },
+            {
+                "uri": "memory://recent",
+                "name": "recent",
+                "description": (
+                    "Recently started memories visible to the bound Access. "
+                    "Omits field values, locked summaries, and out-of-scope rows."
+                ),
+                "mimeType": "application/json",
+            },
+        ]
+        for hit in self._recent_hits():
+            resources.append({
+                "uri": f"{RESOURCE_ITEM_PREFIX}{hit.memory_id}",
+                "name": hit.memory_id,
+                "description": "Summary-live memory visible to the bound Access.",
+                "mimeType": "application/json",
+            })
+        return resources
+
+    def _resources_read(self, params: Any) -> JsonDict:
+        mapping = _require_mapping_protocol(params, "params")
+        blocked = sorted(key for key in mapping if key in FORBIDDEN_ARG_KEYS)
+        if blocked:
+            raise ProtocolError(
+                INVALID_PARAMS,
+                "resource arguments cannot override server Access or clock: "
+                + ", ".join(blocked),
+            )
+        uri = mapping.get("uri")
+        if not isinstance(uri, str) or not uri:
+            raise ProtocolError(INVALID_PARAMS, "resources/read requires a uri")
+        payload = self._read_resource(uri)
+        return {
+            "contents": [
+                {
+                    "uri": uri,
+                    "mimeType": "application/json",
+                    "text": json.dumps(payload, ensure_ascii=False),
+                }
+            ]
+        }
+
+    def _read_resource(self, uri: str) -> JsonDict:
+        if uri == "memory://stats":
+            return self._tool_stats({})
+        if uri == "memory://recent":
+            hits = [_hit_dict(hit) for hit in self._recent_hits()]
+            return {"hits": hits, "count": len(hits)}
+        if uri.startswith(RESOURCE_ITEM_PREFIX):
+            memory_id = unquote(uri[len(RESOURCE_ITEM_PREFIX):])
+            if not memory_id or "/" in memory_id or "\\" in memory_id or ".." in memory_id:
+                raise ProtocolError(INVALID_PARAMS, "invalid memory item uri")
+            hit = self.service.get_memory(self.access, memory_id, now=self._now())
+            if hit is None:
+                raise ProtocolError(INVALID_PARAMS, "resource not found")
+            return {"found": True, "hit": _hit_dict(hit)}
+        parsed = urlparse(uri)
+        if parsed.scheme != "memory":
+            raise ProtocolError(INVALID_PARAMS, "unsupported resource uri")
+        raise ProtocolError(INVALID_PARAMS, "resource not found")
+
+    def _recent_hits(self) -> list[Hit]:
+        hits: list[Hit] = []
+        for memory_id in self._candidate_memory_ids():
+            hit = self.service.get_memory(self.access, memory_id, now=self._now())
+            if hit is not None:
+                hits.append(hit)
+            if len(hits) >= RECENT_RESOURCE_LIMIT:
+                break
+        return hits
+
+    def _candidate_memory_ids(self) -> list[str]:
+        """Return owner-scoped candidate ids without reading summary or field text."""
+        uri = Path(self.service.path).as_uri() + "?mode=ro"
+        db = sqlite3.connect(uri, uri=True)
+        try:
+            rows = db.execute(
+                """SELECT id, owner, scope, scope_ref, session_project, forgotten
+                   FROM memories
+                   WHERE owner = ? AND forgotten = 0
+                   ORDER BY started DESC, id DESC""",
+                (self.access.owner,),
+            ).fetchall()
+        finally:
+            db.close()
+        visible: list[str] = []
+        for memory_id, owner, scope, scope_ref, session_project, forgotten in rows:
+            if forgotten or owner != self.access.owner:
+                continue
+            if scope == "project" and self.access.project is None:
+                continue
+            try:
+                expected = MemoryService._scope(self.access, scope)
+            except ValueError:
+                continue
+            if (scope_ref, session_project) != expected:
+                continue
+            visible.append(memory_id)
+        return visible
+
+    def _prompts_get(self, params: Any) -> JsonDict:
+        mapping = _require_mapping_protocol(params, "params")
+        name = mapping.get("name")
+        if not isinstance(name, str) or name not in PROMPT_INDEX:
+            raise ProtocolError(INVALID_PARAMS, "unknown prompt")
+        arguments = mapping.get("arguments", {})
+        if arguments is None:
+            arguments = {}
+        if not isinstance(arguments, dict):
+            raise ProtocolError(INVALID_PARAMS, "arguments must be an object")
+        extra = sorted(key for key in arguments if key not in {"query", "topic"})
+        if extra:
+            raise ProtocolError(INVALID_PARAMS, "unknown prompt argument(s): " + ", ".join(extra))
+        if name == "memory_recall":
+            query = arguments.get("query")
+            if not isinstance(query, str) or not query.strip():
+                raise ProtocolError(INVALID_PARAMS, "memory_recall requires a query")
+            text = (
+                "Recall layered memories for this query:\n"
+                f"{query.strip()}\n\n"
+                "Use memory_search first. If a hit is L1, summary is null: keep "
+                "the memory_id and do not invent the hidden summary. Then call "
+                "memory_get for a visible id. Do not request owner, permissions, "
+                "or now. Field values require memory_read_fields or a catalog ticket."
+            )
+        else:
+            topic = arguments.get("topic")
+            topic_text = topic.strip() if isinstance(topic, str) and topic.strip() else "the current topic"
+            text = (
+                f"Capture a layered memory about {topic_text}.\n\n"
+                "Call memory_record with question, answer, and source_key. Add "
+                "summary only when the fact should be searchable. Do not pass "
+                "owner, session, project, permissions, or now. If the server is "
+                "read-only, stop and report that writes are disabled."
+            )
+        return {
+            "description": PROMPT_INDEX[name]["description"],
+            "messages": [
+                {"role": "user", "content": {"type": "text", "text": text}},
+            ],
+        }
 
     def _tool_stats(self, args: Mapping[str, Any]) -> JsonDict:
         _reject_unknown(args, frozenset())
@@ -1215,14 +1430,6 @@ def _tool_error(kind: str, message: str) -> JsonDict:
         "isError": True,
         "structuredContent": payload,
     }
-
-
-def _copy_sqlite(source: Path, dest: Path) -> None:
-    shutil.copy2(source, dest)
-    for suffix in ("-wal", "-shm"):
-        extra = Path(str(source) + suffix)
-        if extra.is_file():
-            shutil.copy2(extra, Path(str(dest) + suffix))
 
 
 def _configure_binary_stdio() -> tuple[BinaryIO, BinaryIO]:

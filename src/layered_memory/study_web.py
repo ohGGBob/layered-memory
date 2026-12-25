@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import secrets
 import sqlite3
 import tempfile
@@ -26,14 +27,22 @@ from urllib.parse import parse_qs, urlparse
 
 from layered_memory import DAY, Access, Detail, MemoryService, __version__
 from layered_memory.cli import DEFAULT_PERMS
+from layered_memory.study_eval import format_eval_markdown, run_controlled_eval
 from layered_memory.study_guardrail import StudyLedgerService
+from layered_memory.study_ingest import StudyIngestService
+from layered_memory.study_pilot import StudyPilotService, format_pilot_markdown, run_pilot_smoke
+from layered_memory.study_relay import StudyRelayService
 from layered_memory.web import (
     DEFAULT_MAX_BODY_BYTES,
     DEFAULT_REQUEST_TIMEOUT_SEC,
     LOOPBACK_HOSTS,
     _DIGITS_RE,
+    _decay_request,
+    _normalize_host_label,
     _parse_host_header,
     _verify_operator_token,
+    format_listen_url,
+    make_http_server,
     resolve_allowed_hosts,
 )
 
@@ -43,7 +52,42 @@ def _opt_float(val: Any) -> float | None:
         return None
     if isinstance(val, bool):
         raise ValueError("numeric parameter must not be a boolean")
-    return float(val)
+    num = float(val)
+    if not math.isfinite(num):
+        raise ValueError("numeric parameter must be finite")
+    return num
+
+
+def _req_float(val: Any, name: str) -> float:
+    if val is None or isinstance(val, bool):
+        raise ValueError(f"{name} must be a finite number (not boolean or null)")
+    num = float(val)
+    if not math.isfinite(num):
+        raise ValueError(f"{name} must be a finite number")
+    return num
+
+
+def _req_bool(val: Any, name: str) -> bool:
+    if not isinstance(val, bool):
+        raise ValueError(f"{name} must be a boolean")
+    return val
+
+
+def _req_int(val: Any, name: str) -> int:
+    if val is None or isinstance(val, bool):
+        raise ValueError(f"{name} must be an integer (not boolean or null)")
+    if isinstance(val, int):
+        return val
+    if isinstance(val, float):
+        if not math.isfinite(val) or not val.is_integer():
+            raise ValueError(f"{name} must be an integer")
+        return int(val)
+    if isinstance(val, str):
+        raw = val.strip()
+        if not raw:
+            raise ValueError(f"{name} must be an integer")
+        return int(raw)
+    raise ValueError(f"{name} must be an integer")
 
 
 def _opt_str(val: Any) -> str | None:
@@ -51,6 +95,14 @@ def _opt_str(val: Any) -> str | None:
         return None
     s = str(val).strip()
     return s if s else None
+
+
+def _req_str(val: Any, name: str, *, allow_empty: bool = False) -> str:
+    if not isinstance(val, str):
+        raise ValueError(f"{name} must be a string")
+    if not allow_empty and not val.strip():
+        raise ValueError(f"{name} must not be empty")
+    return val if allow_empty else val.strip()
 
 
 def _as_str_list(val: Any) -> list[str]:
@@ -74,10 +126,10 @@ def _parse_details(items: Any) -> tuple[Detail, ...]:
     for raw in items:
         if not isinstance(raw, dict):
             raise ValueError("each detail item must be an object")
-        key = str(raw["key"])
-        value = str(raw["value"])
+        key = _req_str(raw.get("key"), "detail.key")
+        value = _req_str(raw.get("value"), "detail.value", allow_empty=True)
         label = str(raw.get("label") or key)
-        depth = int(raw.get("depth", 1))
+        depth = _req_int(raw.get("depth", 1), "depth")
         perm = _opt_str(raw.get("permission"))
         exp = _opt_float(raw.get("expires_at") if "expires_at" in raw else raw.get("expires"))
         out.append(Detail(key=key, label=label, value=value, depth=depth, permission=perm, expires_at=exp))
@@ -100,6 +152,7 @@ class StudyWebApp:
         max_body_bytes: int = DEFAULT_MAX_BODY_BYTES,
         request_timeout_sec: float = DEFAULT_REQUEST_TIMEOUT_SEC,
         ui_html_path: Path | None = None,
+        deployment_mode: str = "loopback_local",
     ) -> None:
         self.db_path = Path(db_path)
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
@@ -107,15 +160,30 @@ class StudyWebApp:
         self.default_course = default_course
         self.default_lecture = default_lecture
         self.allowed_permissions = frozenset(allowed_permissions)
-        self.current_now = float(initial_now)
-        self.allowed_hosts = allowed_hosts if allowed_hosts is not None else frozenset(LOOPBACK_HOSTS)
+        init_now = float(initial_now)
+        if not math.isfinite(init_now):
+            raise ValueError("initial_now must be a finite number")
+        self.current_now = init_now
+        self.allowed_hosts = (
+            frozenset(_normalize_host_label(h) for h in allowed_hosts)
+            if allowed_hosts is not None
+            else frozenset(LOOPBACK_HOSTS)
+        )
+        if int(max_body_bytes) < 1:
+            raise ValueError("max_body_bytes must be >= 1")
         self.max_body_bytes = int(max_body_bytes)
+        if float(request_timeout_sec) <= 0:
+            raise ValueError("request_timeout_sec must be > 0")
         self.request_timeout_sec = float(request_timeout_sec)
+        self.deployment_mode = str(deployment_mode or "loopback_local")
         self.operator_token = secrets.token_urlsafe(24)
         self.ui_html_path = ui_html_path or (Path(__file__).resolve().with_name("study_ui.html"))
         self._lock = threading.RLock()
         self.svc = MemoryService(str(self.db_path))
         self.study = StudyLedgerService(self.svc)
+        self.relay = StudyRelayService(self.study)
+        self.ingest = StudyIngestService(self.study)
+        self.pilot = StudyPilotService(self.study)
         self._demo_seeded = False
 
     def build_access(
@@ -145,6 +213,8 @@ class StudyWebApp:
             "initial_now": self.current_now,
             "operator_token": self.operator_token,
             "demo_seeded": self._demo_seeded,
+            "deployment_mode": self.deployment_mode,
+            "preferences": self.study.get_preferences(self.owner),
         }
         payload = json.dumps(bootstrap, ensure_ascii=False).replace("</", "<\\/")
         return html.replace("__STUDY_BOOTSTRAP_JSON__", payload)
@@ -153,7 +223,21 @@ class StudyWebApp:
         """Seed an explicitly demo-badged 《操作系统 CS-OS-2026Fall》 study scenario."""
         with self._lock:
             if self._demo_seeded:
-                return {"ok": True, "already_seeded": True, "is_demo": True}
+                return {"ok": True, "already_seeded": True, "is_demo": True, "course": self.default_course}
+            conn_chk = sqlite3.connect(str(self.study.sidecar_path), timeout=10.0)
+            conn_chk.execute("PRAGMA busy_timeout = 10000;")
+            try:
+                existing_demo = conn_chk.execute(
+                    """SELECT 1 FROM study_cards
+                       WHERE owner = ? AND course_id = ? AND source_key = ?
+                       LIMIT 1""",
+                    (self.owner, self.default_course, "demo-os-tlb-w3"),
+                ).fetchone()
+            finally:
+                conn_chk.close()
+            if existing_demo is not None:
+                self._demo_seeded = True
+                return {"ok": True, "already_seeded": True, "is_demo": True, "course": self.default_course}
 
             t_base = self.current_now
             course = self.default_course
@@ -265,6 +349,25 @@ class StudyWebApp:
                 "errata_overrode_previous": errata_res["overrode_previous"],
             }
 
+    def _list_available_courses(self, active_course: str | None) -> list[str]:
+        courses: set[str] = {self.default_course}
+        if active_course and active_course.strip():
+            courses.add(active_course.strip())
+        conn = sqlite3.connect(str(self.study.sidecar_path), timeout=10.0)
+        conn.execute("PRAGMA busy_timeout = 10000;")
+        try:
+            for tbl in ("study_cards", "study_terms"):
+                for row in conn.execute(
+                    f"SELECT DISTINCT course_id FROM {tbl} WHERE owner = ?",
+                    (self.owner,),
+                ).fetchall():
+                    cid = str(row[0] or "").strip()
+                    if cid and cid != "__global__":
+                        courses.add(cid)
+        finally:
+            conn.close()
+        return sorted(courses)
+
     def get_state(
         self,
         *,
@@ -283,9 +386,37 @@ class StudyWebApp:
             snap["clock_is_preview"] = now is not None and float(now) != self.current_now
             snap["demo_seeded"] = self._demo_seeded
             snap["allowed_permissions"] = sorted(self.allowed_permissions)
+            snap["deployment_mode"] = self.deployment_mode
+            snap["available_courses"] = self._list_available_courses(course)
+            snap["last_export_until_ts"] = self.relay.get_last_export_cursor(acc)
+            snap["relay_history"] = self.relay.list_relay_history(acc)
+            snap["pilot_report"] = self.pilot.generate_pilot_report(acc)
+            snap["preferences"] = self.study.get_preferences(self.owner)
             return snap
 
     def dispatch_post(self, path: str, payload: dict[str, Any]) -> dict[str, Any]:
+        # Run synthetic smoke evaluation outside the global lock; it uses an
+        # isolated TemporaryDirectory and never touches self.svc/self.study/self.relay.
+        if path == "/api/study/eval/smoke":
+            report = run_controlled_eval(None)
+            return {
+                "ok": True,
+                "result": {
+                    "report": report,
+                    "markdown": format_eval_markdown(report),
+                },
+            }
+
+        if path == "/api/study/pilot/smoke":
+            pilot_report = run_pilot_smoke()
+            return {
+                "ok": True,
+                "result": {
+                    "report": pilot_report,
+                    "markdown": format_pilot_markdown(pilot_report),
+                },
+            }
+
         with self._lock:
             eff_now = _opt_float(payload.get("now"))
             if eff_now is None:
@@ -303,9 +434,9 @@ class StudyWebApp:
 
             if path == "/api/study/clock":
                 if "advance_days" in payload and payload["advance_days"] is not None:
-                    self.current_now += float(payload["advance_days"]) * DAY
+                    self.current_now += _req_float(payload["advance_days"], "advance_days") * DAY
                 elif "now" in payload and payload["now"] is not None:
-                    self.current_now = float(payload["now"])
+                    self.current_now = _req_float(payload["now"], "now")
                 else:
                     raise ValueError("clock requires now or advance_days")
                 return {"ok": True, "now": self.current_now}
@@ -313,14 +444,32 @@ class StudyWebApp:
             if path == "/api/study/seed-demo":
                 return self.seed_demo()
 
+            if path == "/api/study/preferences":
+                if "preferences" in payload:
+                    raw_patch = payload["preferences"]
+                    if not isinstance(raw_patch, dict):
+                        raise ValueError("preferences must be a JSON object")
+                    patch = raw_patch
+                else:
+                    patch = {
+                        k: v for k, v in payload.items()
+                        if k not in ("course", "lecture", "now", "permissions")
+                    }
+                updated = self.study.update_preferences(self.owner, patch, now=eff_now)
+                return {"ok": True, "result": updated}
+
+            if path == "/api/study/preferences/reset":
+                reset_prefs = self.study.reset_preferences(self.owner, now=eff_now)
+                return {"ok": True, "result": reset_prefs}
+
             if path == "/api/study/capture":
                 res = self.study.capture_note(
                     acc,
-                    question=str(payload["question"]),
-                    raw_transcript=str(payload["raw_transcript"]),
-                    source_key=str(payload.get("source_key") or f"cap-{secrets.token_hex(4)}"),
-                    summary=str(payload["summary"]),
-                    canonical_key=str(payload["canonical_key"]),
+                    question=_req_str(payload.get("question"), "question"),
+                    raw_transcript=_req_str(payload.get("raw_transcript"), "raw_transcript"),
+                    source_key=_opt_str(payload.get("source_key")) or f"cap-{secrets.token_hex(4)}",
+                    summary=_req_str(payload.get("summary"), "summary"),
+                    canonical_key=_req_str(payload.get("canonical_key"), "canonical_key"),
                     source_type=str(payload.get("source_type") or "ocr_board"),
                     source_ref=str(payload.get("source_ref") or ""),
                     key_concepts=_as_str_list(payload.get("key_concepts")),
@@ -340,11 +489,16 @@ class StudyWebApp:
                     if not isinstance(detail_updates_raw, dict):
                         raise ValueError("detail_updates must be an object")
                     detail_updates = {str(k): str(v) for k, v in detail_updates_raw.items()}
+                raw_concepts = payload.get("key_concepts")
+                if isinstance(raw_concepts, list) and not all(isinstance(c, str) for c in raw_concepts):
+                    raise ValueError("key_concepts must contain strings")
                 res = self.study.correct_note(
                     acc,
-                    str(payload["memory_id"]),
-                    int(payload["version"]),
-                    new_summary=(str(payload["new_summary"]) if payload.get("new_summary") not in (None, "") else None),
+                    _req_str(payload.get("memory_id"), "memory_id"),
+                    _req_int(payload["version"], "version"),
+                    new_summary=(_req_str(payload["new_summary"], "new_summary")
+                                 if payload.get("new_summary") not in (None, "") else None),
+                    key_concepts=_as_str_list(raw_concepts) if raw_concepts is not None else None,
                     detail_updates=detail_updates,
                     reason=str(payload.get("reason") or ""),
                     observed_at=_opt_float(payload.get("observed_at")),
@@ -355,12 +509,12 @@ class StudyWebApp:
             if path == "/api/study/errata":
                 res = self.study.submit_errata(
                     acc,
-                    canonical_key=str(payload["canonical_key"]),
-                    question=str(payload["question"]),
-                    raw_errata_text=str(payload["raw_errata_text"]),
-                    source_key=str(payload.get("source_key") or f"err-{secrets.token_hex(4)}"),
-                    new_summary=str(payload["new_summary"]),
-                    evidence_key=str(payload.get("evidence_key") or f"ev-{secrets.token_hex(4)}"),
+                    canonical_key=_req_str(payload.get("canonical_key"), "canonical_key"),
+                    question=_req_str(payload.get("question"), "question"),
+                    raw_errata_text=_req_str(payload.get("raw_errata_text"), "raw_errata_text"),
+                    source_key=_opt_str(payload.get("source_key")) or f"err-{secrets.token_hex(4)}",
+                    new_summary=_req_str(payload.get("new_summary"), "new_summary"),
+                    evidence_key=_opt_str(payload.get("evidence_key")) or f"ev-{secrets.token_hex(4)}",
                     source_ref=str(payload.get("source_ref") or ""),
                     key_concepts=_as_str_list(payload.get("key_concepts")),
                     details=_parse_details(payload.get("details")),
@@ -371,7 +525,9 @@ class StudyWebApp:
                 return {"ok": True, "result": res}
 
             if path == "/api/study/quiz/start":
-                quiz = self.study.get_recall_quiz(acc, str(payload["memory_id"]), now=eff_now)
+                quiz = self.study.get_recall_quiz(
+                    acc, _req_str(payload.get("memory_id"), "memory_id"), now=eff_now
+                )
                 if quiz is None:
                     return {"ok": False, "error": "Memory not live or study card not found", "type": "NotFoundError"}
                 return {"ok": True, "result": quiz}
@@ -379,22 +535,23 @@ class StudyWebApp:
             if path == "/api/study/quiz/submit":
                 res = self.study.submit_recall_attempt(
                     acc,
-                    str(payload["memory_id"]),
-                    str(payload.get("response_text") or ""),
+                    _req_str(payload.get("memory_id"), "memory_id"),
+                    _req_str(payload.get("response_text", ""), "response_text", allow_empty=True),
                     now=eff_now,
-                    auto_confirm=bool(payload.get("auto_confirm", False)),
-                    pass_threshold=float(payload.get("pass_threshold", 0.60)),
+                    version=_req_int(payload["version"], "version") if "version" in payload else None,
+                    auto_confirm=_req_bool(payload.get("auto_confirm", False), "auto_confirm"),
+                    pass_threshold=_req_float(payload.get("pass_threshold", 0.60), "pass_threshold"),
                 )
                 return {"ok": True, "result": res}
 
             if path == "/api/study/confirm":
                 res = self.study.confirm_after_recall(
                     acc,
-                    str(payload["memory_id"]),
-                    int(payload["version"]),
+                    _req_str(payload.get("memory_id"), "memory_id"),
+                    _req_int(payload["version"], "version"),
                     field_keys=_as_str_list(payload.get("field_keys")),
                     now=eff_now,
-                    force_unverified=bool(payload.get("force_unverified", False)),
+                    force_unverified=_req_bool(payload.get("force_unverified", False), "force_unverified"),
                 )
                 return {"ok": True, "result": res}
 
@@ -402,8 +559,8 @@ class StudyWebApp:
                 fkeys = _as_str_list(payload.get("field_keys")) or ["reflection"]
                 res = self.study.reveal_reflection_ticket(
                     acc,
-                    str(payload["memory_id"]),
-                    int(payload["version"]),
+                    _req_str(payload.get("memory_id"), "memory_id"),
+                    _req_int(payload["version"], "version"),
                     query=str(payload.get("query") or ""),
                     field_keys=fkeys,
                     now=eff_now,
@@ -414,8 +571,8 @@ class StudyWebApp:
                 entry = self.study.glossary.upsert_term(
                     self.owner,
                     _opt_str(payload.get("term_course")) if "term_course" in payload else acc.project,
-                    str(payload["canonical_key"]),
-                    str(payload["term"]),
+                    _req_str(payload.get("canonical_key"), "canonical_key"),
+                    _req_str(payload.get("term"), "term"),
                     _as_str_list(payload.get("aliases")),
                     definition_hint=str(payload.get("definition_hint") or ""),
                     now=eff_now,
@@ -426,13 +583,15 @@ class StudyWebApp:
                 deleted = self.study.glossary.delete_term(
                     self.owner,
                     _opt_str(payload.get("term_course")) if "term_course" in payload else acc.project,
-                    str(payload["canonical_key"]),
+                    _req_str(payload.get("canonical_key"), "canonical_key"),
                 )
                 return {"ok": True, "result": {"deleted": deleted}}
 
             if path == "/api/study/search/hybrid":
-                query = str(payload.get("query") or "")
-                limit = int(payload.get("limit", 10))
+                query = _req_str(payload.get("query", ""), "query", allow_empty=True)
+                limit = _req_int(payload.get("limit", 10), "limit")
+                if limit < 1 or limit > 100:
+                    raise ValueError(f"limit must be within [1, 100]; got {limit}")
                 direct_res = self.svc.search(acc, query, limit=limit, now=eff_now)
                 hybrid_res = self.study.glossary.hybrid_search(
                     self.svc, acc, query, limit=limit, now=eff_now
@@ -459,21 +618,27 @@ class StudyWebApp:
                 }
 
             if path == "/api/study/decay":
-                only_proj = acc.project if payload.get("scoped", True) else None
-                acts = self.svc.run_decay(acc, now=eff_now, project=only_proj)
+                scoped = _req_bool(payload.get("scoped", True), "scoped")
+                # Never widen an empty course filter into owner-wide decay.
+                if scoped and (not acc.project or (course is not None and not isinstance(course, str))):
+                    raise ValueError("Scoped decay requires a non-empty course")
+                only_proj = acc.project if scoped else None
+                result = _decay_request(
+                    self.svc, acc, payload, now=eff_now, current_clock=self.current_now, project=only_proj,
+                )
                 return {
                     "ok": True,
                     "result": {
+                        **result,
                         "scoped_project": only_proj,
-                        "action_count": len(acts),
-                        "actions": [list(a) for a in acts],
+                        "actions": [list(a) for a in result["actions"]],
                     },
                 }
 
             if path == "/api/study/forget":
                 res = self.study.forget_note(
                     acc,
-                    str(payload["memory_id"]),
+                    _req_str(payload.get("memory_id"), "memory_id"),
                     erase_text=bool(payload.get("erase_text", False)),
                     now=eff_now,
                 )
@@ -499,6 +664,101 @@ class StudyWebApp:
                     now=eff_now,
                 )
                 return {"ok": True, "result": res}
+
+            if path == "/api/study/relay/delta-export":
+                if "since_ts" in payload and payload["since_ts"] not in (None, ""):
+                    since_ts = _req_float(payload["since_ts"], "since_ts")
+                elif payload.get("use_cursor"):
+                    since_ts = self.relay.get_last_export_cursor(acc)
+                else:
+                    since_ts = 0.0
+                packet = self.relay.export_delta_packet(
+                    acc,
+                    source_device=str(payload.get("source_device") or "local-web"),
+                    since_ts=since_ts,
+                    packet_id=_opt_str(payload.get("packet_id")),
+                    now=eff_now,
+                )
+                return {"ok": True, "result": packet}
+
+            if path == "/api/study/relay/delta-import":
+                packet_obj = payload.get("packet")
+                if not isinstance(packet_obj, dict):
+                    raise ValueError("packet must be a JSON object")
+                res = self.relay.apply_delta_packet(acc, packet_obj, now=eff_now)
+                return {"ok": True, "result": res}
+
+            if path == "/api/study/relay/markdown":
+                res = self.relay.export_course_markdown(
+                    acc,
+                    permanent_only=bool(payload.get("permanent_only", False)),
+                    now=eff_now,
+                )
+                return {"ok": True, "result": res}
+
+            if path == "/api/study/ingest/draft":
+                res = self.ingest.extract_note_draft(
+                    acc,
+                    raw_text=_req_str(payload.get("raw_text"), "raw_text"),
+                    source_type=str(payload.get("source_type") or "ocr_board"),
+                    source_ref=str(payload.get("source_ref") or ""),
+                    now=eff_now,
+                )
+                return {"ok": True, "result": res}
+
+            if path == "/api/study/quiz/hint":
+                res = self.ingest.generate_socratic_hint(
+                    acc,
+                    _req_str(payload.get("memory_id"), "memory_id"),
+                    hint_level=_req_int(payload.get("hint_level", 1), "hint_level"),
+                    now=eff_now,
+                )
+                return {"ok": True, "result": res}
+
+            if path == "/api/study/pilot/enroll":
+                res = self.pilot.enroll_participant(
+                    acc,
+                    _req_str(payload.get("participant_code"), "participant_code"),
+                    arm=_opt_str(payload.get("arm")),
+                    now=eff_now,
+                )
+                return {"ok": True, "result": res}
+
+            if path == "/api/study/pilot/event":
+                raw_meta = payload.get("metadata")
+                if raw_meta is not None and not isinstance(raw_meta, dict):
+                    raise ValueError("metadata must be a JSON object")
+                res = self.pilot.record_event(
+                    acc,
+                    _req_str(payload.get("participant_hash"), "participant_hash"),
+                    _req_str(payload.get("event_type"), "event_type"),
+                    duration_sec=_opt_float(payload.get("duration_sec")),
+                    metadata=raw_meta,
+                    now=eff_now,
+                )
+                return {"ok": True, "result": res}
+
+            if path == "/api/study/pilot/quiz":
+                res = self.pilot.record_closed_book_quiz(
+                    acc,
+                    _req_str(payload.get("participant_hash"), "participant_hash"),
+                    _req_str(payload.get("memory_id"), "memory_id"),
+                    _req_str(payload.get("response_text", ""), "response_text", allow_empty=True),
+                    study_ts=_req_float(payload["study_ts"], "study_ts"),
+                    quiz_ts=_opt_float(payload.get("quiz_ts")),
+                    now=eff_now,
+                )
+                return {"ok": True, "result": res}
+
+            if path == "/api/study/pilot/report":
+                rpt = self.pilot.generate_pilot_report(acc)
+                return {
+                    "ok": True,
+                    "result": {
+                        "report": rpt,
+                        "markdown": format_pilot_markdown(rpt),
+                    },
+                }
 
             raise KeyError(f"Unknown endpoint: {path}")
 
@@ -563,7 +823,24 @@ def make_study_handler(app: StudyWebApp) -> type[BaseHTTPRequestHandler]:
                     return f"Disallowed Origin: {raw_origin}"
             return None
 
-        def _send_json(self, status: int, data: dict[str, Any]) -> None:
+        def _drain_small_unread_body(self) -> None:
+            """Drain small unread POST bodies (<=4 KiB) before early rejection to prevent Winsock RST."""
+            if self.headers.get("Transfer-Encoding") is not None:
+                return
+            cl_headers = self.headers.get_all("Content-Length")
+            if not cl_headers or len(cl_headers) != 1:
+                return
+            raw_cl = cl_headers[0].strip()
+            if not _DIGITS_RE.fullmatch(raw_cl):
+                return
+            length = int(raw_cl)
+            if 0 < length <= 4096:
+                try:
+                    self.rfile.read(length)
+                except OSError:
+                    pass
+
+        def _send_json(self, status: int, data: dict[str, Any], *, close_conn: bool = False) -> None:
             raw = json.dumps(data, ensure_ascii=False).encode("utf-8")
             self.send_response(status)
             self.send_header("Content-Type", "application/json; charset=utf-8")
@@ -571,8 +848,16 @@ def make_study_handler(app: StudyWebApp) -> type[BaseHTTPRequestHandler]:
             self.send_header("Cache-Control", "no-store")
             self.send_header("X-Content-Type-Options", "nosniff")
             self.send_header("Referrer-Policy", "no-referrer")
+            if close_conn:
+                self.send_header("Connection", "close")
+                self.close_connection = True
             self.end_headers()
             self.wfile.write(raw)
+            if close_conn:
+                try:
+                    self.wfile.flush()
+                except OSError:
+                    pass
 
         def _send_html(self, status: int, html_text: str) -> None:
             raw = html_text.encode("utf-8")
@@ -586,7 +871,8 @@ def make_study_handler(app: StudyWebApp) -> type[BaseHTTPRequestHandler]:
             self.send_header(
                 "Content-Security-Policy",
                 "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; "
-                "connect-src 'self'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
+                "connect-src 'self'; img-src 'self' data:; manifest-src 'self'; "
+                "frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
             )
             self.end_headers()
             self.wfile.write(raw)
@@ -636,6 +922,38 @@ def make_study_handler(app: StudyWebApp) -> type[BaseHTTPRequestHandler]:
             if parsed.path in ("/", "/index.html"):
                 self._send_html(HTTPStatus.OK, app.render_index_html())
                 return
+            if parsed.path == "/manifest.webmanifest":
+                icon_svg = (
+                    "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' "
+                    "viewBox='0 0 192 192'%3E%3Crect width='192' height='192' rx='36' "
+                    "fill='%231B365D'/%3E%3Ctext x='96' y='124' font-size='88' "
+                    "text-anchor='middle' fill='%23FFFFFF' font-family='sans-serif'%3ESL%3C/text%3E%3C/svg%3E"
+                )
+                manifest = {
+                    "name": "学迹 StudyLedger",
+                    "short_name": "StudyLedger",
+                    "start_url": "/",
+                    "display": "standalone",
+                    "theme_color": "#1B365D",
+                    "background_color": "#F4F6FA",
+                    "icons": [
+                        {
+                            "src": icon_svg,
+                            "sizes": "192x192",
+                            "type": "image/svg+xml",
+                        }
+                    ],
+                }
+                raw = json.dumps(manifest, ensure_ascii=False).encode("utf-8")
+                self.send_response(HTTPStatus.OK)
+                self.send_header("Content-Type", "application/manifest+json; charset=utf-8")
+                self.send_header("Content-Length", str(len(raw)))
+                self.send_header("Cache-Control", "no-store")
+                self.send_header("X-Content-Type-Options", "nosniff")
+                self.send_header("Referrer-Policy", "no-referrer")
+                self.end_headers()
+                self.wfile.write(raw)
+                return
             if parsed.path == "/api/health":
                 self._send_json(HTTPStatus.OK, {"ok": True, "app": "studyledger", "version": __version__})
                 return
@@ -656,6 +974,8 @@ def make_study_handler(app: StudyWebApp) -> type[BaseHTTPRequestHandler]:
                 now_q = qs.get("now", [None])[0]
                 try:
                     now_val = float(now_q) if now_q not in (None, "") else None
+                    if now_val is not None and not math.isfinite(now_val):
+                        raise ValueError("query parameter 'now' must be a finite number")
                     self._send_json(HTTPStatus.OK, app.get_state(course=course, lecture=lecture, now=now_val))
                 except Exception as exc:
                     self._send_json(
@@ -668,25 +988,31 @@ def make_study_handler(app: StudyWebApp) -> type[BaseHTTPRequestHandler]:
         def do_POST(self) -> None:  # noqa: N802
             host_err = self._check_host_header()
             if host_err is not None:
-                self._send_json(HTTPStatus.FORBIDDEN, {"ok": False, "error": host_err, "type": "HostError"})
+                self._drain_small_unread_body()
+                self._send_json(HTTPStatus.FORBIDDEN, {"ok": False, "error": host_err, "type": "HostError"}, close_conn=True)
                 return
 
             origin_err = self._check_origin_and_fetch_site()
             if origin_err is not None:
-                self._send_json(HTTPStatus.FORBIDDEN, {"ok": False, "error": origin_err, "type": "OriginError"})
+                self._drain_small_unread_body()
+                self._send_json(HTTPStatus.FORBIDDEN, {"ok": False, "error": origin_err, "type": "OriginError"}, close_conn=True)
                 return
 
             if not _verify_operator_token(self.headers.get("X-LM-Operator-Token"), app.operator_token):
+                self._drain_small_unread_body()
                 self._send_json(
                     HTTPStatus.FORBIDDEN,
                     {"ok": False, "error": "Missing or invalid X-LM-Operator-Token", "type": "CSRFError"},
+                    close_conn=True,
                 )
                 return
 
             payload, body_err = self._read_post_body()
             if body_err is not None or payload is None:
                 status, err_type, err_msg = body_err or (HTTPStatus.BAD_REQUEST, "JSONError", "Invalid body")
-                self._send_json(status, {"ok": False, "error": err_msg, "type": err_type})
+                if err_type == "PayloadTooLargeError":
+                    self._drain_small_unread_body()
+                self._send_json(status, {"ok": False, "error": err_msg, "type": err_type}, close_conn=True)
                 return
 
             parsed = urlparse(self.path)
@@ -744,7 +1070,8 @@ def build_study_parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None) -> int:
     parser = build_study_parser()
     args = parser.parse_args(argv)
-    if args.host not in LOOPBACK_HOSTS and not args.allow_remote:
+    norm_host = _normalize_host_label(args.host)
+    if norm_host not in LOOPBACK_HOSTS and not args.allow_remote:
         parser.error(
             f"Refusing to bind non-loopback host '{args.host}' without --allow-remote (see SECURITY.md)."
         )
@@ -771,14 +1098,14 @@ def main(argv: list[str] | None = None) -> int:
             allowed_permissions=perms,
             initial_now=args.now,
             allowed_hosts=allowed_hosts,
+            deployment_mode=("loopback_local" if norm_host in LOOPBACK_HOSTS else "lan_bridge_preliminary"),
         )
         if args.seed_demo:
             app.seed_demo()
 
-        server = ThreadingHTTPServer((args.host, args.port), make_study_handler(app))
-        actual_host, actual_port = server.server_address[0], server.server_address[1]
-        display_host = "127.0.0.1" if actual_host in ("127.0.0.1", "0.0.0.0") else str(actual_host)
-        url = f"http://{display_host}:{actual_port}/"
+        server = make_http_server(norm_host, args.port, make_study_handler(app))
+        actual_host, actual_port = str(server.server_address[0]), int(server.server_address[1])
+        url = format_listen_url(actual_host, actual_port)
         print(f"StudyLedger Frontend Server v{__version__}")
         print(f"  URL     : {url}")
         print(f"  Database: {app.db_path} (sidecar: {app.study.sidecar_path})")
