@@ -436,7 +436,10 @@ class DoctorAndWebFuzzTests(unittest.TestCase):
         unreadable.write_bytes(self.db.read_bytes())
         try:
             os.chmod(unreadable, 0)
-            cases["unreadable"] = unreadable
+            # Windows chmod does not drop read access; only assert error when
+            # the file is actually unreadable on this platform.
+            if not os.access(unreadable, os.R_OK):
+                cases["unreadable"] = unreadable
         except OSError:
             pass
         try:
@@ -449,7 +452,7 @@ class DoctorAndWebFuzzTests(unittest.TestCase):
                 _assert_no_canaries(self, blob)
                 self.assertIn(report.status, {"ok", "warn", "error"})
                 if name != "traversal":
-                    self.assertEqual(report.status, "error")
+                    self.assertEqual(report.status, "error", name)
         finally:
             if unreadable.exists():
                 os.chmod(unreadable, 0o644)
