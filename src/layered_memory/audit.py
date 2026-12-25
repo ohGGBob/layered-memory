@@ -14,6 +14,7 @@ import hashlib
 import json
 import math
 import sqlite3
+import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Mapping
@@ -35,6 +36,8 @@ MAX_SURFACE_BYTES = 32
 MAX_ACTION_BYTES = 64
 MAX_OUTCOME_BYTES = 32
 MAX_TARGET_BYTES = 256
+LOCK_RETRY_ATTEMPTS = 12
+LOCK_RETRY_SLEEP_SEC = 0.05
 
 SAFE_DETAIL_KEYS = frozenset({
     "accepted",
@@ -127,7 +130,7 @@ FORBIDDEN_DETAIL_KEYS = frozenset({
 })
 SAFE_SCOPE_KEYS = frozenset({"permissions", "project", "session"})
 
-AUDIT_SCHEMA = """
+AUDIT_TABLE_SQL = """
 CREATE TABLE IF NOT EXISTS memory_audit_log (
     seq INTEGER PRIMARY KEY AUTOINCREMENT,
     ts REAL NOT NULL,
@@ -141,10 +144,13 @@ CREATE TABLE IF NOT EXISTS memory_audit_log (
     detail_json TEXT NOT NULL,
     prev_hash TEXT NOT NULL,
     entry_hash TEXT NOT NULL
-);
-CREATE INDEX IF NOT EXISTS idx_memory_audit_log_owner_seq
-    ON memory_audit_log(owner, seq);
+)
 """
+AUDIT_INDEX_SQL = """
+CREATE INDEX IF NOT EXISTS idx_memory_audit_log_owner_seq
+    ON memory_audit_log(owner, seq)
+"""
+AUDIT_SCHEMA = AUDIT_TABLE_SQL + ";\n" + AUDIT_INDEX_SQL + ";\n"
 
 
 def canonical_json(value: Any) -> str:
@@ -381,17 +387,29 @@ def _row_to_event(row: sqlite3.Row) -> AuditEvent:
     )
 
 
+def _is_locked(exc: BaseException) -> bool:
+    if not isinstance(exc, sqlite3.OperationalError):
+        return False
+    message = str(exc).lower()
+    return "locked" in message or "busy" in message
+
+
 def _connect_path(path: Path, *, write: bool) -> sqlite3.Connection:
     if write:
-        conn = sqlite3.connect(str(path), timeout=10.0)
+        conn = sqlite3.connect(str(path), timeout=30.0)
     else:
         uri = path.resolve().as_uri() + "?mode=ro"
-        conn = sqlite3.connect(uri, uri=True, timeout=10.0)
+        conn = sqlite3.connect(uri, uri=True, timeout=30.0)
         conn.execute("PRAGMA query_only = ON")
-    conn.execute("PRAGMA busy_timeout = 10000")
+    conn.execute("PRAGMA busy_timeout = 30000")
     conn.row_factory = sqlite3.Row
     conn.isolation_level = None
     return conn
+
+
+def _ensure_schema_on(conn: sqlite3.Connection) -> None:
+    conn.execute(AUDIT_TABLE_SQL)
+    conn.execute(AUDIT_INDEX_SQL)
 
 
 def _table_exists(conn: sqlite3.Connection) -> bool:
@@ -558,12 +576,31 @@ class AuditLog:
             self.svc = None
 
     def _ensure_schema(self) -> None:
-        conn = _connect_path(self.path, write=True)
-        try:
-            conn.execute("PRAGMA journal_mode = WAL")
-            conn.executescript(AUDIT_SCHEMA)
-        finally:
-            conn.close()
+        last_error: BaseException | None = None
+        for attempt in range(LOCK_RETRY_ATTEMPTS):
+            conn = _connect_path(self.path, write=True)
+            try:
+                try:
+                    conn.execute("PRAGMA journal_mode = WAL")
+                except sqlite3.OperationalError:
+                    pass
+                conn.execute("BEGIN IMMEDIATE")
+                _ensure_schema_on(conn)
+                conn.execute("COMMIT")
+                return
+            except sqlite3.OperationalError as exc:
+                last_error = exc
+                try:
+                    conn.execute("ROLLBACK")
+                except sqlite3.Error:
+                    pass
+                if not _is_locked(exc) or attempt + 1 >= LOCK_RETRY_ATTEMPTS:
+                    raise
+                time.sleep(LOCK_RETRY_SLEEP_SEC * (attempt + 1))
+            finally:
+                conn.close()
+        if last_error is not None:
+            raise last_error
 
     def record(
         self,
@@ -592,67 +629,88 @@ class AuditLog:
         at = stamp(now)
         scope_json = canonical_json(scope_obj)
         detail_json = canonical_json(detail_obj)
-        self._ensure_schema()
-        conn = _connect_path(self.path, write=True)
-        try:
-            conn.execute("BEGIN IMMEDIATE")
-            last = conn.execute(
-                "SELECT entry_hash FROM memory_audit_log ORDER BY seq DESC LIMIT 1"
-            ).fetchone()
-            prev_hash = GENESIS_HASH if last is None else str(last["entry_hash"])
-            cursor = conn.execute(
-                """INSERT INTO memory_audit_log (
-                       ts, owner, actor, surface, action, target_id,
-                       scope_json, outcome, detail_json, prev_hash, entry_hash
-                   ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
-                (
-                    at,
-                    owner_text,
-                    actor_text,
-                    surface_text,
-                    action_text,
-                    target_text,
-                    scope_json,
-                    outcome_text,
-                    detail_json,
-                    prev_hash,
-                    "pending",
-                ),
-            )
-            seq = int(cursor.lastrowid or 0)
-            if seq < 1:
-                raise sqlite3.Error("audit insert did not allocate a sequence")
-            payload = _entry_payload(
-                seq=seq,
-                ts=at,
-                owner=owner_text,
-                actor=actor_text,
-                surface=surface_text,
-                action=action_text,
-                target_id=target_text,
-                scope=scope_obj,
-                outcome=outcome_text,
-                detail=detail_obj,
-                prev_hash=prev_hash,
-            )
-            entry_hash = hash_payload(payload)
-            conn.execute(
-                "UPDATE memory_audit_log SET entry_hash = ? WHERE seq = ?",
-                (entry_hash, seq),
-            )
-            row = conn.execute(
-                "SELECT * FROM memory_audit_log WHERE seq = ?",
-                (seq,),
-            ).fetchone()
-            conn.execute("COMMIT")
-        except BaseException:
+        last_error: BaseException | None = None
+        row: sqlite3.Row | None = None
+        for attempt in range(LOCK_RETRY_ATTEMPTS):
+            conn = _connect_path(self.path, write=True)
             try:
-                conn.execute("ROLLBACK")
-            except sqlite3.Error:
-                pass
-            raise
-        finally:
-            conn.close()
+                try:
+                    conn.execute("PRAGMA journal_mode = WAL")
+                except sqlite3.OperationalError:
+                    pass
+                conn.execute("BEGIN IMMEDIATE")
+                _ensure_schema_on(conn)
+                last = conn.execute(
+                    "SELECT entry_hash FROM memory_audit_log ORDER BY seq DESC LIMIT 1"
+                ).fetchone()
+                prev_hash = GENESIS_HASH if last is None else str(last["entry_hash"])
+                cursor = conn.execute(
+                    """INSERT INTO memory_audit_log (
+                           ts, owner, actor, surface, action, target_id,
+                           scope_json, outcome, detail_json, prev_hash, entry_hash
+                       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                    (
+                        at,
+                        owner_text,
+                        actor_text,
+                        surface_text,
+                        action_text,
+                        target_text,
+                        scope_json,
+                        outcome_text,
+                        detail_json,
+                        prev_hash,
+                        "pending",
+                    ),
+                )
+                seq = int(cursor.lastrowid or 0)
+                if seq < 1:
+                    raise sqlite3.Error("audit insert did not allocate a sequence")
+                payload = _entry_payload(
+                    seq=seq,
+                    ts=at,
+                    owner=owner_text,
+                    actor=actor_text,
+                    surface=surface_text,
+                    action=action_text,
+                    target_id=target_text,
+                    scope=scope_obj,
+                    outcome=outcome_text,
+                    detail=detail_obj,
+                    prev_hash=prev_hash,
+                )
+                entry_hash = hash_payload(payload)
+                conn.execute(
+                    "UPDATE memory_audit_log SET entry_hash = ? WHERE seq = ?",
+                    (entry_hash, seq),
+                )
+                row = conn.execute(
+                    "SELECT * FROM memory_audit_log WHERE seq = ?",
+                    (seq,),
+                ).fetchone()
+                conn.execute("COMMIT")
+                break
+            except sqlite3.OperationalError as exc:
+                last_error = exc
+                try:
+                    conn.execute("ROLLBACK")
+                except sqlite3.Error:
+                    pass
+                if not _is_locked(exc) or attempt + 1 >= LOCK_RETRY_ATTEMPTS:
+                    raise
+                time.sleep(LOCK_RETRY_SLEEP_SEC * (attempt + 1))
+            except BaseException:
+                try:
+                    conn.execute("ROLLBACK")
+                except sqlite3.Error:
+                    pass
+                raise
+            finally:
+                conn.close()
+        else:
+            if last_error is not None:
+                raise last_error
+            raise sqlite3.OperationalError("audit append failed")
         assert row is not None
         return _row_to_event(row)
 

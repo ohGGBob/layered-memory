@@ -360,6 +360,23 @@ class AuditCliTests(AuditTestCase):
         code, other_list, err = self._cli(other + ["audit", "list"])
         self.assertEqual(code, 0, err)
         self.assertEqual(json.loads(other_list)["count"], 0)
+        empty_db = Path(self.temp.name) / "preview.db"
+        empty_db.write_bytes(b"")
+        batch = Path(self.temp.name) / "preview.jsonl"
+        batch.write_text(
+            '{"op":"record","question":"q","answer":"a","source_key":"k","summary":"s"}\n',
+            encoding="utf-8",
+        )
+        code, preview, err = self._cli(
+            [
+                "--db", str(empty_db), "--owner", "u", "--session", "s",
+                "--project", "p", "--now", str(NOW),
+                "import", str(batch), "--dry-run",
+            ]
+        )
+        self.assertEqual(code, 0, err)
+        self.assertEqual(json.loads(preview)["mode"], "dry_run")
+        self.assertEqual(empty_db.stat().st_size, 0)
 
 
 class AuditWebTests(AuditTestCase):

@@ -839,10 +839,9 @@ def _record_cli_audit(ns: argparse.Namespace, code: int) -> None:
     db_path = Path(ns.db)
     if not db_path.is_file():
         return
-    if command == "decay" and getattr(ns, "dry_run", False):
-        outcome = "ok" if code == 0 else "error"
-    else:
-        outcome = "ok" if code == 0 else ("miss" if code == 1 else "error")
+    if getattr(ns, "dry_run", False):
+        return
+    outcome = "ok" if code == 0 else ("miss" if code == 1 else "error")
     record_surface_event(
         ns.db,
         _access(ns),
