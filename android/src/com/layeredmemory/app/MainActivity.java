@@ -43,6 +43,7 @@ public final class MainActivity extends Activity {
     private WebView workbenchView;
     private View capturePanel;
     private View offlinePanel;
+    private View connectionPanel;
     private EditText captureQuestion;
     private EditText captureAnswer;
     private EditText captureSource;
@@ -54,6 +55,8 @@ public final class MainActivity extends Activity {
     private LocalMemoryDbHelper db;
     private boolean lastReadOnly;
     private boolean inspectPendingOnly;
+    private boolean serverOnline;
+    private boolean workbenchLoaded;
     private final StringBuilder workbenchConsole = new StringBuilder();
 
     @Override
@@ -70,6 +73,7 @@ public final class MainActivity extends Activity {
         workbenchView = (WebView) findViewById(R.id.workbench_view);
         capturePanel = findViewById(R.id.capture_panel);
         offlinePanel = findViewById(R.id.offline_panel);
+        connectionPanel = findViewById(R.id.connection_panel);
         captureQuestion = (EditText) findViewById(R.id.capture_question);
         captureAnswer = (EditText) findViewById(R.id.capture_answer);
         captureSource = (EditText) findViewById(R.id.capture_source);
@@ -95,8 +99,16 @@ public final class MainActivity extends Activity {
                 new WebViewClient() {
                     @Override
                     public boolean onRenderProcessGone(WebView view, RenderProcessGoneDetail detail) {
+                        doctorCard.setText("Doctor summary: WebView renderer restarted; reloading workbench");
                         if (Build.VERSION.SDK_INT >= 26) {
-                            view.loadUrl(serverUrl.getText().toString().trim());
+                            final String url = serverUrl.getText().toString().trim();
+                            view.post(
+                                    new Runnable() {
+                                        @Override
+                                        public void run() {
+                                            view.loadUrl(url.endsWith("/") ? url : url + "/");
+                                        }
+                                    });
                         }
                         return true;
                     }
@@ -162,12 +174,22 @@ public final class MainActivity extends Activity {
                                 probeAndMaybeLoadWorkbench(true);
                             }
                         });
+        findViewById(R.id.toggle_connection)
+                .setOnClickListener(
+                        new View.OnClickListener() {
+                            @Override
+                            public void onClick(View v) {
+                                boolean show = connectionPanel.getVisibility() != View.VISIBLE;
+                                connectionPanel.setVisibility(show ? View.VISIBLE : View.GONE);
+                            }
+                        });
         findViewById(R.id.tab_workbench)
                 .setOnClickListener(
                         new View.OnClickListener() {
                             @Override
                             public void onClick(View v) {
                                 showTab(0);
+                                maybeLoadWorkbench();
                             }
                         });
         findViewById(R.id.tab_capture)
@@ -278,8 +300,10 @@ public final class MainActivity extends Activity {
                             }
                         });
 
-        handleShareIntent(getIntent());
-        showTab(0);
+        boolean shared = handleShareIntent(getIntent());
+        if (!shared) {
+            showTab(0);
+        }
         probeAndMaybeLoadWorkbench(false);
         refreshOffline();
     }
@@ -329,20 +353,20 @@ public final class MainActivity extends Activity {
         }
     }
 
-    private void handleShareIntent(Intent intent) {
+    private boolean handleShareIntent(Intent intent) {
         if (intent == null) {
-            return;
+            return false;
         }
         if (!Intent.ACTION_SEND.equals(intent.getAction())) {
-            return;
+            return false;
         }
         String type = intent.getType();
         if (type == null || !type.startsWith("text/")) {
-            return;
+            return false;
         }
         CharSequence extra = intent.getCharSequenceExtra(Intent.EXTRA_TEXT);
         if (extra == null) {
-            return;
+            return false;
         }
         String shared = extra.toString();
         captureAnswer.setText(shared);
@@ -351,12 +375,23 @@ public final class MainActivity extends Activity {
         }
         showTab(1);
         captureStatus.setText("Shared text loaded into Quick-Capture.");
+        return true;
     }
 
     private void showTab(int index) {
         workbenchView.setVisibility(index == 0 ? View.VISIBLE : View.GONE);
         capturePanel.setVisibility(index == 1 ? View.VISIBLE : View.GONE);
         offlinePanel.setVisibility(index == 2 ? View.VISIBLE : View.GONE);
+    }
+
+    private void maybeLoadWorkbench() {
+        if (!serverOnline || workbenchView == null) {
+            return;
+        }
+        final String url = serverUrl.getText().toString().trim();
+        workbenchConsole.setLength(0);
+        workbenchLoaded = true;
+        workbenchView.loadUrl(url.endsWith("/") ? url : url + "/");
     }
 
     private void persistConnection() {
@@ -466,11 +501,17 @@ public final class MainActivity extends Activity {
                                                 healthBadge.setTextColor(getColor(colorFinal));
                                                 readonlyBadge.setText(readOnlyFinal);
                                                 doctorCard.setText(doctorFinal);
+                                                serverOnline = loadFinal;
                                                 if (loadFinal) {
-                                                    workbenchConsole.setLength(0);
-                                                    workbenchView.loadUrl(url.endsWith("/") ? url : url + "/");
-                                                } else if (toastOnError) {
-                                                    captureStatus.setText("Server probe failed for " + url);
+                                                    connectionPanel.setVisibility(View.GONE);
+                                                }
+                                                if (loadFinal && workbenchLoaded && workbenchView.getVisibility() == View.VISIBLE) {
+                                                    maybeLoadWorkbench();
+                                                } else if (!loadFinal) {
+                                                    workbenchLoaded = false;
+                                                    if (toastOnError) {
+                                                        captureStatus.setText("Server probe failed for " + url);
+                                                    }
                                                 }
                                             }
                                         });
@@ -785,6 +826,14 @@ public final class MainActivity extends Activity {
             return res.body;
         }
         if (hits.length() == 0) {
+            JSONArray pointIds = res.json.optJSONArray("point_ids");
+            if (pointIds != null && pointIds.length() > 0) {
+                StringBuilder points = new StringBuilder("point hits:");
+                for (int i = 0; i < pointIds.length(); i++) {
+                    points.append(" #").append(pointIds.opt(i));
+                }
+                return points.toString();
+            }
             return "(no hits)";
         }
         StringBuilder sb = new StringBuilder();

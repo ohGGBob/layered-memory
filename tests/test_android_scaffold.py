@@ -51,6 +51,7 @@ class AndroidScaffoldTests(unittest.TestCase):
             app.attrib.get(f"{ANDROID_NS}networkSecurityConfig"),
             "@xml/network_security_config",
         )
+        self.assertEqual(app.attrib.get(f"{ANDROID_NS}debuggable"), "true")
         activity = app.find("activity")
         self.assertIsNotNone(activity)
         assert activity is not None
@@ -93,6 +94,7 @@ class AndroidScaffoldTests(unittest.TestCase):
         client = _read(ANDROID / "src" / "com" / "layeredmemory" / "app" / "ServerClient.java")
         self.assertIn("WebView", main)
         self.assertIn("onRenderProcessGone", main)
+        self.assertIn("maybeLoadWorkbench", main)
         self.assertIn("http://127.0.0.1:8765", main)
         self.assertIn("http://10.0.2.2:8765", main)
         self.assertIn("http://192.168.1.1:8765", main)
@@ -100,7 +102,10 @@ class AndroidScaffoldTests(unittest.TestCase):
         self.assertIn("/api/health", main)
         self.assertIn("/api/record", main)
         self.assertIn("/api/search", main)
+        self.assertIn("point_ids", main)
         self.assertIn("ACTION_SEND", main)
+        self.assertIn("handleShareIntent", main)
+        self.assertIn("if (!shared)", main)
         self.assertIn("SharedPreferences", main)
         self.assertIn("Test Connection", _read(ANDROID / "res" / "values" / "strings.xml"))
         layout = _read(ANDROID / "res" / "layout" / "activity_main.xml")
@@ -112,6 +117,8 @@ class AndroidScaffoldTests(unittest.TestCase):
         self.assertIn("profile_loopback", layout)
         self.assertIn("profile_emulator", layout)
         self.assertIn("profile_lan", layout)
+        self.assertIn("toggle_connection", layout)
+        self.assertIn("connection_panel", layout)
         self.assertIn("SQLiteOpenHelper", helper)
         self.assertIn("layered_memory_mobile.db", helper)
         self.assertIn("listPending", helper)

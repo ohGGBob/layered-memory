@@ -16,6 +16,42 @@
         android:textSize="18sp"
         android:textStyle="bold" />
 
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:orientation="horizontal">
+
+        <Button
+            android:id="@+id/toggle_connection"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:minHeight="36dp"
+            android:text="@string/toggle_connection" />
+
+        <TextView
+            android:id="@+id/health_badge"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:padding="8dp"
+            android:text="offline"
+            android:textColor="@color/warn" />
+
+        <TextView
+            android:id="@+id/readonly_badge"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:padding="8dp"
+            android:text=""
+            android:textColor="@color/muted" />
+    </LinearLayout>
+
+    <LinearLayout
+        android:id="@+id/connection_panel"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:orientation="vertical">
+
     <EditText
         android:id="@+id/server_url"
         android:layout_width="match_parent"
@@ -38,6 +74,8 @@
             android:layout_width="0dp"
             android:layout_height="wrap_content"
             android:layout_weight="1"
+            android:singleLine="true"
+            android:textSize="12sp"
             android:text="@string/profile_loopback" />
 
         <Button
@@ -45,6 +83,8 @@
             android:layout_width="0dp"
             android:layout_height="wrap_content"
             android:layout_weight="1"
+            android:singleLine="true"
+            android:textSize="12sp"
             android:text="@string/profile_emulator" />
 
         <Button
@@ -52,6 +92,8 @@
             android:layout_width="0dp"
             android:layout_height="wrap_content"
             android:layout_weight="1"
+            android:singleLine="true"
+            android:textSize="12sp"
             android:text="@string/profile_lan" />
     </LinearLayout>
 
@@ -72,26 +114,11 @@
 
         <Button
             android:id="@+id/probe_connection"
-            android:layout_width="0dp"
+            android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_weight="1"
+            android:singleLine="true"
+            android:textSize="13sp"
             android:text="@string/test_connection" />
-
-        <TextView
-            android:id="@+id/health_badge"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:padding="8dp"
-            android:text="offline"
-            android:textColor="@color/warn" />
-
-        <TextView
-            android:id="@+id/readonly_badge"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:padding="8dp"
-            android:text=""
-            android:textColor="@color/muted" />
     </LinearLayout>
 
     <TextView
@@ -104,6 +131,8 @@
         android:textIsSelectable="true"
         android:textSize="12sp" />
 
+    </LinearLayout>
+
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
@@ -114,6 +143,10 @@
             android:layout_width="0dp"
             android:layout_height="wrap_content"
             android:layout_weight="1"
+            android:singleLine="true"
+            android:textSize="11sp"
+            android:paddingLeft="2dp"
+            android:paddingRight="2dp"
             android:text="Workbench" />
 
         <Button
@@ -121,6 +154,8 @@
             android:layout_width="0dp"
             android:layout_height="wrap_content"
             android:layout_weight="1"
+            android:singleLine="true"
+            android:textSize="12sp"
             android:text="Capture" />
 
         <Button
@@ -128,6 +163,8 @@
             android:layout_width="0dp"
             android:layout_height="wrap_content"
             android:layout_weight="1"
+            android:singleLine="true"
+            android:textSize="12sp"
             android:text="Offline" />
     </LinearLayout>
 
