@@ -4,6 +4,14 @@ From user zip `upstream-fixed-layered-memory.zip` through local overnight track 
 
 ## Unreleased
 
+- Android companion Phase 2 polish (`android/`, `.github/workflows/android-apk.yml`):
+  - Connection profiles persist server URL + operator token in `SharedPreferences`, with one-tap `127.0.0.1` / `10.0.2.2` / custom LAN IP, **Test Connection**, and a doctor summary card.
+  - Offline queue UX shows pending vs synced counts, inspects pending SQLite rows, clears synced items, and retries failed syncs with per-item errors.
+  - Debug APK cleartext HTTP now covers arbitrary RFC1918 LAN IPs; the in-app URL validator still rejects public HTTP hosts.
+  - `layered-memory-web` prints the startup `X-LM-Operator-Token` so a phone can paste it.
+  - Added GitHub Actions workflow `android-apk.yml` (`workflow_dispatch` plus `android/**` / `web.py` path filters) that builds, `apksigner verify`s, and uploads `layered-memory-debug.apk` + `SHA256SUMS.txt`. `ci.yml` stays unchanged.
+  - Expanded Android scaffold tests. Package version remains **0.4.2**.
+
 - Android APK packaging and mobile companion (`android/`, `com.layeredmemory.app`):
   - Added a Gradle-free debug APK build (`android/build_apk.sh`) using SDK 33 `aapt2` / `javac` / `d8` / `zipalign` / `apksigner`.
   - Dual-mode app: workbench WebView, native quick-capture/recall, on-device SQLite offline store with **Sync to Server**, and `ACTION_SEND` share target.

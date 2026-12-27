@@ -4,10 +4,12 @@ package com.layeredmemory.app;
 import android.app.Activity;
 import android.content.Intent;
 import android.content.SharedPreferences;
+import android.os.Build;
 import android.os.Bundle;
 import android.view.View;
-import android.os.Build;
+import android.webkit.ConsoleMessage;
 import android.webkit.RenderProcessGoneDetail;
+import android.webkit.WebChromeClient;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
@@ -19,6 +21,7 @@ import android.widget.Toast;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
+import java.net.URI;
 import java.net.URLEncoder;
 import java.util.List;
 
@@ -30,11 +33,13 @@ public final class MainActivity extends Activity {
     private static final String PREFS = "layered_memory_mobile";
     private static final String LOOPBACK_URL = "http://127.0.0.1:8765";
     private static final String EMULATOR_URL = "http://10.0.2.2:8765";
+    private static final String DEFAULT_LAN_URL = "http://192.168.1.1:8765";
 
     private EditText serverUrl;
     private EditText operatorToken;
     private TextView healthBadge;
     private TextView readonlyBadge;
+    private TextView doctorCard;
     private WebView workbenchView;
     private View capturePanel;
     private View offlinePanel;
@@ -45,8 +50,11 @@ public final class MainActivity extends Activity {
     private TextView captureStatus;
     private TextView offlineSummary;
     private TextView offlineList;
+    private TextView offlineError;
     private LocalMemoryDbHelper db;
     private boolean lastReadOnly;
+    private boolean inspectPendingOnly;
+    private final StringBuilder workbenchConsole = new StringBuilder();
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -58,6 +66,7 @@ public final class MainActivity extends Activity {
         operatorToken = (EditText) findViewById(R.id.operator_token);
         healthBadge = (TextView) findViewById(R.id.health_badge);
         readonlyBadge = (TextView) findViewById(R.id.readonly_badge);
+        doctorCard = (TextView) findViewById(R.id.doctor_card);
         workbenchView = (WebView) findViewById(R.id.workbench_view);
         capturePanel = findViewById(R.id.capture_panel);
         offlinePanel = findViewById(R.id.offline_panel);
@@ -68,6 +77,7 @@ public final class MainActivity extends Activity {
         captureStatus = (TextView) findViewById(R.id.capture_status);
         offlineSummary = (TextView) findViewById(R.id.offline_summary);
         offlineList = (TextView) findViewById(R.id.offline_list);
+        offlineError = (TextView) findViewById(R.id.offline_error);
 
         SharedPreferences prefs = getSharedPreferences(PREFS, MODE_PRIVATE);
         serverUrl.setText(prefs.getString("server_url", LOOPBACK_URL));
@@ -78,99 +88,195 @@ public final class MainActivity extends Activity {
         settings.setDomStorageEnabled(true);
         settings.setAllowFileAccess(false);
         settings.setAllowContentAccess(false);
+        settings.setUseWideViewPort(true);
+        settings.setLoadWithOverviewMode(true);
         workbenchView.setBackgroundColor(0xFF0B1020);
         workbenchView.setWebViewClient(
                 new WebViewClient() {
                     @Override
                     public boolean onRenderProcessGone(WebView view, RenderProcessGoneDetail detail) {
-                        // Keep the companion alive if the system WebView renderer dies
-                        // (common on software-emulated / low-memory devices).
                         if (Build.VERSION.SDK_INT >= 26) {
                             view.loadUrl(serverUrl.getText().toString().trim());
                         }
                         return true;
                     }
                 });
+        workbenchView.setWebChromeClient(
+                new WebChromeClient() {
+                    @Override
+                    public boolean onConsoleMessage(ConsoleMessage consoleMessage) {
+                        if (consoleMessage != null
+                                && consoleMessage.messageLevel() == ConsoleMessage.MessageLevel.ERROR) {
+                            if (workbenchConsole.length() < 2000) {
+                                workbenchConsole
+                                        .append(consoleMessage.message())
+                                        .append(" @")
+                                        .append(consoleMessage.lineNumber())
+                                        .append('\n');
+                            }
+                        }
+                        return super.onConsoleMessage(consoleMessage);
+                    }
+                });
 
-        findViewById(R.id.toggle_emulator_host).setOnClickListener(
-                new View.OnClickListener() {
-                    @Override
-                    public void onClick(View v) {
-                        String current = serverUrl.getText().toString().trim();
-                        serverUrl.setText(EMULATOR_URL.equals(current) ? LOOPBACK_URL : EMULATOR_URL);
-                    }
-                });
-        findViewById(R.id.probe_connection).setOnClickListener(
-                new View.OnClickListener() {
-                    @Override
-                    public void onClick(View v) {
-                        probeAndMaybeLoadWorkbench(true);
-                    }
-                });
-        findViewById(R.id.tab_workbench).setOnClickListener(
-                new View.OnClickListener() {
-                    @Override
-                    public void onClick(View v) {
-                        showTab(0);
-                    }
-                });
-        findViewById(R.id.tab_capture).setOnClickListener(
-                new View.OnClickListener() {
-                    @Override
-                    public void onClick(View v) {
-                        showTab(1);
-                    }
-                });
-        findViewById(R.id.tab_offline).setOnClickListener(
-                new View.OnClickListener() {
-                    @Override
-                    public void onClick(View v) {
-                        showTab(2);
-                        refreshOffline();
-                    }
-                });
-        ((Button) findViewById(R.id.record_remote)).setOnClickListener(
-                new View.OnClickListener() {
-                    @Override
-                    public void onClick(View v) {
-                        recordRemote();
-                    }
-                });
-        ((Button) findViewById(R.id.record_local)).setOnClickListener(
-                new View.OnClickListener() {
-                    @Override
-                    public void onClick(View v) {
-                        recordLocal();
-                    }
-                });
-        ((Button) findViewById(R.id.search_remote)).setOnClickListener(
-                new View.OnClickListener() {
-                    @Override
-                    public void onClick(View v) {
-                        searchRemote();
-                    }
-                });
-        ((Button) findViewById(R.id.search_local)).setOnClickListener(
-                new View.OnClickListener() {
-                    @Override
-                    public void onClick(View v) {
-                        searchLocal();
-                    }
-                });
-        ((Button) findViewById(R.id.load_doctor)).setOnClickListener(
-                new View.OnClickListener() {
-                    @Override
-                    public void onClick(View v) {
-                        loadDoctor();
-                    }
-                });
-        ((Button) findViewById(R.id.sync_to_server)).setOnClickListener(
-                new View.OnClickListener() {
-                    @Override
-                    public void onClick(View v) {
-                        syncPending();
-                    }
-                });
+        findViewById(R.id.profile_loopback)
+                .setOnClickListener(
+                        new View.OnClickListener() {
+                            @Override
+                            public void onClick(View v) {
+                                applyProfile(LOOPBACK_URL, "loopback");
+                            }
+                        });
+        findViewById(R.id.profile_emulator)
+                .setOnClickListener(
+                        new View.OnClickListener() {
+                            @Override
+                            public void onClick(View v) {
+                                applyProfile(EMULATOR_URL, "emulator");
+                            }
+                        });
+        findViewById(R.id.profile_lan)
+                .setOnClickListener(
+                        new View.OnClickListener() {
+                            @Override
+                            public void onClick(View v) {
+                                SharedPreferences stored = getSharedPreferences(PREFS, MODE_PRIVATE);
+                                String lan = stored.getString("lan_url", DEFAULT_LAN_URL);
+                                String current = serverUrl.getText().toString().trim();
+                                if (isLanUrl(current)) {
+                                    lan = current;
+                                }
+                                applyProfile(lan, "lan");
+                                Toast.makeText(
+                                                MainActivity.this,
+                                                "Edit the LAN URL, then tap Test Connection",
+                                                Toast.LENGTH_SHORT)
+                                        .show();
+                            }
+                        });
+        findViewById(R.id.probe_connection)
+                .setOnClickListener(
+                        new View.OnClickListener() {
+                            @Override
+                            public void onClick(View v) {
+                                probeAndMaybeLoadWorkbench(true);
+                            }
+                        });
+        findViewById(R.id.tab_workbench)
+                .setOnClickListener(
+                        new View.OnClickListener() {
+                            @Override
+                            public void onClick(View v) {
+                                showTab(0);
+                            }
+                        });
+        findViewById(R.id.tab_capture)
+                .setOnClickListener(
+                        new View.OnClickListener() {
+                            @Override
+                            public void onClick(View v) {
+                                showTab(1);
+                            }
+                        });
+        findViewById(R.id.tab_offline)
+                .setOnClickListener(
+                        new View.OnClickListener() {
+                            @Override
+                            public void onClick(View v) {
+                                showTab(2);
+                                refreshOffline();
+                            }
+                        });
+        ((Button) findViewById(R.id.record_remote))
+                .setOnClickListener(
+                        new View.OnClickListener() {
+                            @Override
+                            public void onClick(View v) {
+                                recordRemote();
+                            }
+                        });
+        ((Button) findViewById(R.id.record_local))
+                .setOnClickListener(
+                        new View.OnClickListener() {
+                            @Override
+                            public void onClick(View v) {
+                                recordLocal();
+                            }
+                        });
+        ((Button) findViewById(R.id.search_remote))
+                .setOnClickListener(
+                        new View.OnClickListener() {
+                            @Override
+                            public void onClick(View v) {
+                                searchRemote();
+                            }
+                        });
+        ((Button) findViewById(R.id.search_local))
+                .setOnClickListener(
+                        new View.OnClickListener() {
+                            @Override
+                            public void onClick(View v) {
+                                searchLocal();
+                            }
+                        });
+        ((Button) findViewById(R.id.load_doctor))
+                .setOnClickListener(
+                        new View.OnClickListener() {
+                            @Override
+                            public void onClick(View v) {
+                                loadDoctor();
+                            }
+                        });
+        ((Button) findViewById(R.id.sync_to_server))
+                .setOnClickListener(
+                        new View.OnClickListener() {
+                            @Override
+                            public void onClick(View v) {
+                                syncPending(false);
+                            }
+                        });
+        ((Button) findViewById(R.id.retry_failed_sync))
+                .setOnClickListener(
+                        new View.OnClickListener() {
+                            @Override
+                            public void onClick(View v) {
+                                syncPending(true);
+                            }
+                        });
+        ((Button) findViewById(R.id.inspect_pending))
+                .setOnClickListener(
+                        new View.OnClickListener() {
+                            @Override
+                            public void onClick(View v) {
+                                inspectPendingOnly = true;
+                                refreshOffline();
+                            }
+                        });
+        ((Button) findViewById(R.id.show_all_offline))
+                .setOnClickListener(
+                        new View.OnClickListener() {
+                            @Override
+                            public void onClick(View v) {
+                                inspectPendingOnly = false;
+                                refreshOffline();
+                            }
+                        });
+        ((Button) findViewById(R.id.clear_synced))
+                .setOnClickListener(
+                        new View.OnClickListener() {
+                            @Override
+                            public void onClick(View v) {
+                                int removed = db.clearSynced();
+                                inspectPendingOnly = false;
+                                refreshOffline();
+                                offlineError.setText("");
+                                Toast.makeText(
+                                                MainActivity.this,
+                                                "Cleared " + removed + " synced item(s)",
+                                                Toast.LENGTH_SHORT)
+                                        .show();
+                            }
+                        });
 
         handleShareIntent(getIntent());
         showTab(0);
@@ -186,11 +292,41 @@ public final class MainActivity extends Activity {
     }
 
     @Override
+    protected void onPause() {
+        persistConnection();
+        super.onPause();
+    }
+
+    @Override
     protected void onDestroy() {
         if (db != null) {
             db.close();
         }
         super.onDestroy();
+    }
+
+    private void applyProfile(String url, String profile) {
+        serverUrl.setText(url);
+        persistConnection();
+        getSharedPreferences(PREFS, MODE_PRIVATE).edit().putString("connection_profile", profile).apply();
+        probeAndMaybeLoadWorkbench(true);
+    }
+
+    private static boolean isLanUrl(String raw) {
+        try {
+            URI uri = URI.create(raw.trim());
+            String host = uri.getHost();
+            if (host == null) {
+                return false;
+            }
+            String h = host.toLowerCase();
+            if ("127.0.0.1".equals(h) || "localhost".equals(h) || "10.0.2.2".equals(h) || "10.0.3.2".equals(h)) {
+                return false;
+            }
+            return ServerClient.isLocalDevHost(h);
+        } catch (Exception exc) {
+            return false;
+        }
     }
 
     private void handleShareIntent(Intent intent) {
@@ -224,11 +360,16 @@ public final class MainActivity extends Activity {
     }
 
     private void persistConnection() {
-        getSharedPreferences(PREFS, MODE_PRIVATE)
-                .edit()
-                .putString("server_url", serverUrl.getText().toString().trim())
-                .putString("operator_token", operatorToken.getText().toString().trim())
-                .apply();
+        String url = serverUrl.getText().toString().trim();
+        SharedPreferences.Editor editor =
+                getSharedPreferences(PREFS, MODE_PRIVATE)
+                        .edit()
+                        .putString("server_url", url)
+                        .putString("operator_token", operatorToken.getText().toString().trim());
+        if (isLanUrl(url)) {
+            editor.putString("lan_url", url);
+        }
+        editor.apply();
     }
 
     private ServerClient client() {
@@ -242,6 +383,7 @@ public final class MainActivity extends Activity {
         if (!ServerClient.isAllowedDevUrl(url)) {
             healthBadge.setText("blocked host");
             healthBadge.setTextColor(getColor(R.color.danger));
+            doctorCard.setText("Doctor summary: HTTP is limited to loopback, emulator, and LAN hosts");
             if (toastOnError) {
                 Toast.makeText(this, "HTTP is limited to loopback, emulator, and LAN hosts", Toast.LENGTH_LONG)
                         .show();
@@ -249,6 +391,7 @@ public final class MainActivity extends Activity {
             return;
         }
         healthBadge.setText("probing…");
+        doctorCard.setText("Doctor summary: testing " + url);
         new Thread(
                         new Runnable() {
                             @Override
@@ -256,6 +399,7 @@ public final class MainActivity extends Activity {
                                 String healthText = "offline";
                                 int healthColor = R.color.danger;
                                 String readOnlyText = "";
+                                String doctorText = "Doctor summary: server unreachable";
                                 boolean loadWorkbench = false;
                                 try {
                                     ServerClient api = client();
@@ -264,26 +408,55 @@ public final class MainActivity extends Activity {
                                         healthText = "online";
                                         healthColor = R.color.ok;
                                         loadWorkbench = true;
+                                        doctorText = "Doctor summary: health ok";
+                                        if (health.json != null) {
+                                            doctorText += " version=" + health.json.optString("version", "?");
+                                        }
                                     }
-                                    if (!operatorToken.getText().toString().trim().isEmpty()) {
+                                    String token = operatorToken.getText().toString().trim();
+                                    if (!token.isEmpty()) {
                                         ServerClient.Response caps = api.get("/api/workbench/capabilities");
                                         if (caps.ok()) {
                                             lastReadOnly = caps.json.optBoolean("read_only", false);
                                             readOnlyText = lastReadOnly ? "read-only" : "writable";
+                                            int modules =
+                                                    caps.json.optJSONArray("modules") == null
+                                                            ? 0
+                                                            : caps.json.optJSONArray("modules").length();
+                                            doctorText +=
+                                                    " · capabilities read_only="
+                                                            + lastReadOnly
+                                                            + " modules="
+                                                            + modules;
                                         } else {
-                                            ServerClient.Response doctor = api.get("/api/health/doctor");
-                                            if (doctor.status == 200) {
-                                                readOnlyText = "doctor ok";
+                                            doctorText += " · capabilities " + caps.status;
+                                            if (caps.json != null) {
+                                                doctorText += " " + caps.json.optString("error", "");
                                             }
                                         }
+                                        ServerClient.Response doctor = api.get("/api/health/doctor");
+                                        if (doctor.status == 200 && doctor.json != null) {
+                                            JSONObject report = doctor.json.optJSONObject("report");
+                                            if (report != null) {
+                                                doctorText += " · doctor status=" + report.optString("status");
+                                            } else {
+                                                doctorText += " · doctor ok";
+                                            }
+                                        } else if (doctor.status != 0) {
+                                            doctorText += " · doctor " + doctor.status;
+                                        }
+                                    } else {
+                                        doctorText += " · paste X-LM-Operator-Token for capabilities / read-only badge";
                                     }
                                 } catch (Exception exc) {
                                     healthText = "offline";
                                     healthColor = R.color.warn;
+                                    doctorText = "Doctor summary: " + exc.getMessage();
                                 }
                                 final String healthFinal = healthText;
                                 final int colorFinal = healthColor;
                                 final String readOnlyFinal = readOnlyText;
+                                final String doctorFinal = doctorText;
                                 final boolean loadFinal = loadWorkbench;
                                 runOnUiThread(
                                         new Runnable() {
@@ -292,7 +465,9 @@ public final class MainActivity extends Activity {
                                                 healthBadge.setText(healthFinal);
                                                 healthBadge.setTextColor(getColor(colorFinal));
                                                 readonlyBadge.setText(readOnlyFinal);
+                                                doctorCard.setText(doctorFinal);
                                                 if (loadFinal) {
+                                                    workbenchConsole.setLength(0);
                                                     workbenchView.loadUrl(url.endsWith("/") ? url : url + "/");
                                                 } else if (toastOnError) {
                                                     captureStatus.setText("Server probe failed for " + url);
@@ -332,7 +507,7 @@ public final class MainActivity extends Activity {
                                     if (res.ok()) {
                                         message = "Recorded point_id=" + res.json.opt("point_id");
                                     } else {
-                                        message = "Record failed: " + res.status + " " + res.body;
+                                        message = "Record failed: " + describeFailure(res);
                                     }
                                 } catch (Exception exc) {
                                     message = "Record error: " + exc.getMessage();
@@ -452,6 +627,7 @@ public final class MainActivity extends Activity {
                                             @Override
                                             public void run() {
                                                 captureStatus.setText(out);
+                                                doctorCard.setText("Doctor summary: " + out.replace('\n', ' '));
                                             }
                                         });
                             }
@@ -459,20 +635,25 @@ public final class MainActivity extends Activity {
                 .start();
     }
 
-    private void syncPending() {
-        offlineSummary.setText("syncing…");
+    private void syncPending(final boolean failedOnly) {
+        offlineSummary.setText(failedOnly ? "retrying failed syncs…" : "syncing…");
+        offlineError.setText("");
         new Thread(
                         new Runnable() {
                             @Override
                             public void run() {
                                 int synced = 0;
                                 int failed = 0;
-                                String error = "";
+                                StringBuilder errors = new StringBuilder();
                                 try {
                                     ServerClient api = client();
                                     List<LocalMemoryDbHelper.Capture> pending = db.listPending();
                                     for (int i = 0; i < pending.size(); i++) {
                                         LocalMemoryDbHelper.Capture item = pending.get(i);
+                                        if (failedOnly
+                                                && (item.lastError == null || item.lastError.trim().isEmpty())) {
+                                            continue;
+                                        }
                                         JSONObject payload = new JSONObject();
                                         payload.put("question", item.question);
                                         payload.put("answer", item.answer);
@@ -496,22 +677,38 @@ public final class MainActivity extends Activity {
                                                 synced++;
                                             } else {
                                                 failed++;
-                                                error = res.status + " " + res.body;
+                                                String detail =
+                                                        " #"
+                                                                + item.id
+                                                                + " record="
+                                                                + describeFailure(res)
+                                                                + "; staging="
+                                                                + describeFailure(staged);
+                                                db.markFailed(item.id, detail.trim());
+                                                if (errors.length() < 1500) {
+                                                    errors.append(detail).append('\n');
+                                                }
                                             }
                                         }
                                     }
                                 } catch (Exception exc) {
-                                    error = exc.getMessage();
                                     failed++;
+                                    String detail = exc.getMessage() == null ? "sync failed" : exc.getMessage();
+                                    errors.append(detail);
+                                    List<LocalMemoryDbHelper.Capture> pending = db.listPending();
+                                    for (int i = 0; i < pending.size(); i++) {
+                                        db.markFailed(pending.get(i).id, detail);
+                                    }
                                 }
-                                final String summary =
-                                        "synced=" + synced + " failed=" + failed + (error.isEmpty() ? "" : " " + error);
+                                final String summary = "synced=" + synced + " failed=" + failed;
+                                final String errorText = errors.toString().trim();
                                 runOnUiThread(
                                         new Runnable() {
                                             @Override
                                             public void run() {
                                                 refreshOffline();
-                                                offlineSummary.setText(summary + "\n" + offlineSummary.getText());
+                                                offlineSummary.setText(summary + " · " + offlineSummary.getText());
+                                                offlineError.setText(errorText);
                                             }
                                         });
                             }
@@ -520,10 +717,38 @@ public final class MainActivity extends Activity {
     }
 
     private void refreshOffline() {
-        List<LocalMemoryDbHelper.Capture> recent = db.listRecent();
         int pending = db.pendingCount();
-        offlineSummary.setText("pending unsynced: " + pending + " · stored: " + recent.size());
-        offlineList.setText(formatLocal(recent));
+        int synced = db.syncedCount();
+        int stored = db.storedCount();
+        int failed = db.failedCount();
+        offlineSummary.setText(
+                "pending: "
+                        + pending
+                        + " · synced: "
+                        + synced
+                        + " · stored: "
+                        + stored
+                        + (failed > 0 ? " · failed: " + failed : "")
+                        + (inspectPendingOnly ? " · showing pending" : ""));
+        List<LocalMemoryDbHelper.Capture> rows = inspectPendingOnly ? db.listPending() : db.listRecent();
+        offlineList.setText(formatLocal(rows));
+    }
+
+    private static String describeFailure(ServerClient.Response res) {
+        if (res == null) {
+            return "no response";
+        }
+        if (res.json != null) {
+            String err = res.json.optString("error", "");
+            if (err.length() > 0) {
+                return res.status + " " + err;
+            }
+        }
+        String body = res.body == null ? "" : res.body;
+        if (body.length() > 180) {
+            body = body.substring(0, 180);
+        }
+        return res.status + (body.isEmpty() ? "" : " " + body);
     }
 
     private static String formatLocal(List<LocalMemoryDbHelper.Capture> rows) {
@@ -539,15 +764,18 @@ public final class MainActivity extends Activity {
                     .append(" · ")
                     .append(row.question)
                     .append(" → ")
-                    .append(row.answer)
-                    .append('\n');
+                    .append(row.answer);
+            if (!row.synced && row.lastError != null && row.lastError.length() > 0) {
+                sb.append(" · error: ").append(row.lastError);
+            }
+            sb.append('\n');
         }
         return sb.toString();
     }
 
     private static String formatSearch(ServerClient.Response res) {
         if (res.json == null) {
-            return "Search failed: " + res.status + " " + res.body;
+            return "Search failed: " + describeFailure(res);
         }
         JSONArray hits = res.json.optJSONArray("hits");
         if (hits == null) {
@@ -565,11 +793,19 @@ public final class MainActivity extends Activity {
             if (hit == null) {
                 continue;
             }
+            String summary = hit.optString("summary", "");
+            if (summary.length() == 0 || "null".equals(summary)) {
+                if (hit.optBoolean("summary_redacted_l1", false)) {
+                    summary = "[L1 summary redacted]";
+                } else {
+                    summary = hit.optString("question", hit.optString("memory_id", "?"));
+                }
+            }
             sb.append(hit.optString("memory_id", "?"))
                     .append(" · ")
                     .append(hit.optString("level", ""))
                     .append(" · ")
-                    .append(hit.optString("summary", hit.optString("question", "")))
+                    .append(summary)
                     .append('\n');
         }
         return sb.toString();

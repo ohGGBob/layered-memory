@@ -3638,6 +3638,8 @@ def main(argv: list[str] | None = None) -> int:
         print(f"  URL     : {url}")
         print(f"  Database: {app.db_path}")
         print(f"  Operator: owner={app.owner} session={app.default_session} project={app.default_project}")
+        print(f"  Token   : {app.operator_token}")
+        print("  Paste the Token into the Android companion (X-LM-Operator-Token).", flush=True)
         print("Press Ctrl+C to stop.", flush=True)
         if args.open_browser:
             webbrowser.open(url)

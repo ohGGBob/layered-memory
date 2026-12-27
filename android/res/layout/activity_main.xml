@@ -16,37 +16,51 @@
         android:textSize="18sp"
         android:textStyle="bold" />
 
+    <EditText
+        android:id="@+id/server_url"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:hint="http://127.0.0.1:8765"
+        android:imeOptions="actionDone"
+        android:inputType="textUri"
+        android:maxLines="1"
+        android:text="@string/default_server_url"
+        android:textColor="@color/text"
+        android:textColorHint="@color/muted" />
+
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:orientation="horizontal">
 
-        <EditText
-            android:id="@+id/server_url"
+        <Button
+            android:id="@+id/profile_loopback"
             android:layout_width="0dp"
             android:layout_height="wrap_content"
             android:layout_weight="1"
-            android:hint="http://127.0.0.1:8765"
-            android:imeOptions="actionDone"
-            android:inputType="textUri"
-            android:maxLines="1"
-            android:text="@string/default_server_url"
-            android:textColor="@color/text"
-            android:textColorHint="@color/muted" />
+            android:text="@string/profile_loopback" />
 
         <Button
-            android:id="@+id/toggle_emulator_host"
-            android:layout_width="wrap_content"
+            android:id="@+id/profile_emulator"
+            android:layout_width="0dp"
             android:layout_height="wrap_content"
-            android:text="10.0.2.2" />
+            android:layout_weight="1"
+            android:text="@string/profile_emulator" />
+
+        <Button
+            android:id="@+id/profile_lan"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:text="@string/profile_lan" />
     </LinearLayout>
 
     <EditText
         android:id="@+id/operator_token"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:hint="X-LM-Operator-Token"
-        android:inputType="text"
+        android:hint="@string/token_hint"
+        android:inputType="textPassword"
         android:maxLines="1"
         android:textColor="@color/text"
         android:textColorHint="@color/muted" />
@@ -61,7 +75,7 @@
             android:layout_width="0dp"
             android:layout_height="wrap_content"
             android:layout_weight="1"
-            android:text="Probe" />
+            android:text="@string/test_connection" />
 
         <TextView
             android:id="@+id/health_badge"
@@ -79,6 +93,16 @@
             android:text=""
             android:textColor="@color/muted" />
     </LinearLayout>
+
+    <TextView
+        android:id="@+id/doctor_card"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:paddingBottom="4dp"
+        android:text="@string/doctor_card_idle"
+        android:textColor="@color/muted"
+        android:textIsSelectable="true"
+        android:textSize="12sp" />
 
     <LinearLayout
         android:layout_width="match_parent"
@@ -121,6 +145,7 @@
             android:id="@+id/capture_panel"
             android:layout_width="match_parent"
             android:layout_height="match_parent"
+            android:fillViewport="true"
             android:visibility="gone">
 
             <LinearLayout
@@ -222,6 +247,7 @@
             android:id="@+id/offline_panel"
             android:layout_width="match_parent"
             android:layout_height="match_parent"
+            android:fillViewport="true"
             android:visibility="gone">
 
             <LinearLayout
@@ -235,11 +261,51 @@
                     android:layout_height="wrap_content"
                     android:textColor="@color/text" />
 
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:orientation="horizontal">
+
+                    <Button
+                        android:id="@+id/inspect_pending"
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:text="@string/inspect_pending" />
+
+                    <Button
+                        android:id="@+id/show_all_offline"
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:text="@string/show_all_offline" />
+                </LinearLayout>
+
                 <Button
                     android:id="@+id/sync_to_server"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:text="Sync to Server" />
+
+                <Button
+                    android:id="@+id/retry_failed_sync"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:text="@string/retry_failed_sync" />
+
+                <Button
+                    android:id="@+id/clear_synced"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:text="@string/clear_synced" />
+
+                <TextView
+                    android:id="@+id/offline_error"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:paddingTop="4dp"
+                    android:textColor="@color/danger"
+                    android:textIsSelectable="true" />
 
                 <TextView
                     android:id="@+id/offline_list"
