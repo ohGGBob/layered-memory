@@ -459,6 +459,12 @@ class MemoryWebApp:
         safe_json = json.dumps(self.bootstrap_payload(), ensure_ascii=False).replace("</", "<\\/")
         return template.replace("__LM_BOOTSTRAP_JSON__", safe_json)
 
+    def render_mobile_html(self) -> str:
+        ui_path = Path(__file__).with_name("web_mobile.html")
+        template = ui_path.read_text(encoding="utf-8")
+        safe_json = json.dumps(self.bootstrap_payload(), ensure_ascii=False).replace("</", "<\\/")
+        return template.replace("__LM_BOOTSTRAP_JSON__", safe_json)
+
     def resolve_access(self, payload: dict[str, Any]) -> tuple[Access, list[str]]:
         """Construct Access server-side; never allows owner spoofing or permission escalation."""
         session_raw = payload.get("session")
@@ -2995,6 +3001,9 @@ def make_handler(app: MemoryWebApp) -> type[BaseHTTPRequestHandler]:
             parsed = urlparse(self.path)
             if parsed.path in ("/", "/index.html"):
                 self._send_html(HTTPStatus.OK, app.render_index_html())
+                return
+            if parsed.path in ("/mobile", "/mobile.html"):
+                self._send_html(HTTPStatus.OK, app.render_mobile_html())
                 return
             if parsed.path == "/api/health":
                 self._send_json(HTTPStatus.OK, {"ok": True, "version": __version__})

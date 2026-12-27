@@ -6,11 +6,13 @@ name: android-apk
     paths:
       - "android/**"
       - "src/layered_memory/web.py"
+      - "src/layered_memory/web_mobile.html"
       - ".github/workflows/android-apk.yml"
   pull_request:
     paths:
       - "android/**"
       - "src/layered_memory/web.py"
+      - "src/layered_memory/web_mobile.html"
       - ".github/workflows/android-apk.yml"
 
 permissions:

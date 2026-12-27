@@ -23,6 +23,7 @@ MANIFEST = ANDROID / "AndroidManifest.xml"
 NSC = ANDROID / "res" / "xml" / "network_security_config.xml"
 WEB_PY = ROOT / "src" / "layered_memory" / "web.py"
 WEB_UI = ROOT / "src" / "layered_memory" / "web_ui.html"
+WEB_MOBILE = ROOT / "src" / "layered_memory" / "web_mobile.html"
 ANDROID_NS = "{http://schemas.android.com/apk/res/android}"
 
 
@@ -57,6 +58,7 @@ class AndroidScaffoldTests(unittest.TestCase):
         assert activity is not None
         self.assertEqual(activity.attrib.get(f"{ANDROID_NS}name"), ".MainActivity")
         self.assertEqual(activity.attrib.get(f"{ANDROID_NS}exported"), "true")
+        self.assertEqual(activity.attrib.get(f"{ANDROID_NS}hardwareAccelerated"), "false")
         actions = {
             action.attrib.get(f"{ANDROID_NS}name")
             for intent in activity.findall("intent-filter")
@@ -95,6 +97,10 @@ class AndroidScaffoldTests(unittest.TestCase):
         self.assertIn("WebView", main)
         self.assertIn("onRenderProcessGone", main)
         self.assertIn("maybeLoadWorkbench", main)
+        self.assertIn("/mobile", main)
+        self.assertIn("LAYER_TYPE_SOFTWARE", main)
+        self.assertIn("tabs=10", main)
+        self.assertIn("Loading workbench", main)
         self.assertIn("http://127.0.0.1:8765", main)
         self.assertIn("http://10.0.2.2:8765", main)
         self.assertIn("http://192.168.1.1:8765", main)
@@ -114,11 +120,24 @@ class AndroidScaffoldTests(unittest.TestCase):
         self.assertIn("clear_synced", layout)
         self.assertIn("retry_failed_sync", layout)
         self.assertIn("doctor_card", layout)
+        self.assertIn("doctorCard.setVisibility", main)
         self.assertIn("profile_loopback", layout)
         self.assertIn("profile_emulator", layout)
         self.assertIn("profile_lan", layout)
         self.assertIn("toggle_connection", layout)
         self.assertIn("connection_panel", layout)
+        self.assertIn("workbench_status", layout)
+        self.assertIn("native_workbench", layout)
+        self.assertIn("native_workbench_tabs", layout)
+        self.assertIn("showNativeWorkbench", main)
+        self.assertIn("currentTab", main)
+        self.assertIn("connectionPanelUserOpen", main)
+        self.assertIn("clientFromCache", main)
+        self.assertIn("snapshotConnection", main)
+        self.assertIn("maybeLoadWorkbench(true)", main)
+        self.assertIn("uniqueSourceKey", main)
+        self.assertIn("android-share-", main)
+        self.assertIn("10-tab mobile workbench", layout)
         self.assertIn("SQLiteOpenHelper", helper)
         self.assertIn("layered_memory_mobile.db", helper)
         self.assertIn("listPending", helper)
@@ -169,17 +188,39 @@ class AndroidScaffoldTests(unittest.TestCase):
     def test_web_py_and_workbench_html_include_mobile_viewport(self) -> None:
         web_src = _read(WEB_PY)
         html = _read(WEB_UI)
+        mobile = _read(WEB_MOBILE)
         self.assertIn('name="viewport"', web_src)
         self.assertIn("width=device-width, initial-scale=1", web_src)
+        self.assertIn("/mobile", web_src)
         self.assertIn('<meta name="viewport" content="width=device-width, initial-scale=1"', html)
         self.assertIn("@media (max-width: 420px)", html)
         self.assertIn("overflow-x: auto", html)
+        self.assertIn('<meta name="viewport" content="width=device-width, initial-scale=1"', mobile)
+        self.assertIn("overflow-x: hidden", mobile)
+        self.assertIn("flex-wrap: wrap", mobile)
+        for label in (
+            "Overview & Health",
+            "Context Packer",
+            "Timeline & Digest",
+            "Policy & Secret Scan",
+            "Graph & Consolidate",
+            "Handoff & Export",
+            "Explain / Why-Not",
+            "Staging Review Queue",
+            "Federation",
+            "Watchlist & Alerts",
+        ):
+            self.assertIn(label, mobile)
         temp = tempfile.TemporaryDirectory(prefix="lm-android-html-")
         self.addCleanup(temp.cleanup)
         app = MemoryWebApp(Path(temp.name) / "unused.db", owner="alice")
         rendered = app.render_index_html()
         self.assertIn('name="viewport"', rendered)
         self.assertIn("width=device-width", rendered)
+        mobile_rendered = app.render_mobile_html()
+        self.assertIn("Overview & Health", mobile_rendered)
+        self.assertIn("Watchlist & Alerts", mobile_rendered)
+        self.assertIn("alice", mobile_rendered)
 
     def test_emulator_host_is_allowed_without_widening_bind_loopback(self) -> None:
         self.assertEqual(ANDROID_EMULATOR_HOSTS, frozenset({"10.0.2.2"}))
@@ -284,6 +325,12 @@ class AndroidScaffoldTests(unittest.TestCase):
         assert isinstance(html, str)
         self.assertIn("viewport", html)
 
+        status, mobile_html = request("GET", "/mobile")
+        self.assertEqual(status, 200)
+        assert isinstance(mobile_html, str)
+        self.assertIn("10-tab mobile workbench", mobile_html)
+        self.assertIn("Watchlist & Alerts", mobile_html)
+
         status, caps_emu = request(
             "GET",
             "/api/workbench/capabilities",
@@ -303,6 +350,7 @@ class AndroidScaffoldTests(unittest.TestCase):
         self.assertIn("workflow_dispatch", text)
         self.assertIn("android/**", text)
         self.assertIn("src/layered_memory/web.py", text)
+        self.assertIn("src/layered_memory/web_mobile.html", text)
         self.assertIn("ubuntu-latest", text)
         self.assertIn("bash android/build_apk.sh", text)
         self.assertIn("apksigner", text)

@@ -14,8 +14,13 @@ change `upstream/layered_memory.py` or `src/layered_memory/service.py`.
    host (`10.0.2.2`), and a custom **LAN IP** (`http://<lan-ip>:8765`).
    **Test Connection** probes `GET /api/health`, then authenticated
    `GET /api/workbench/capabilities` or `GET /api/health/doctor`, shows a
-   read-only badge, and fills a doctor summary card. A `WebView` loads the
-   10-tab offline workbench.
+   read-only badge, and fills a doctor summary card that stays visible after
+   the connection panel collapses. Opening **Connection settings** keeps the
+   URL and token fields visible until you close the panel. After a successful
+   probe a `WebView` loads the phone-width 10-tab workbench at `/mobile` and
+   reports load errors instead of leaving a blank pane. If the WebView renderer crashes, the
+   Workbench tab falls back to a native 10-tab panel. Desktop browsers can
+   still open `/` for the full console.
 2. **Quick-Capture & Recall** — native `POST /api/record`, L1 search
    (`GET /api/search`, falling back to `POST /api/search` or
    `GET /api/recall/explain`), and a doctor / capabilities summary.
@@ -34,7 +39,7 @@ The operator token and server URL persist in app `SharedPreferences`
 Cleartext HTTP is allowed for loopback, emulator aliases, and RFC1918 LAN
 addresses so a phone on Wi-Fi can reach `http://<lan-ip>:8765`. The in-app URL
 validator still rejects public HTTP hosts. Prefer `adb reverse` so a phone or
-emulator can keep using `127.0.0.1`. The WebView loads `/` and uses the
+emulator can keep using `127.0.0.1`. The WebView loads `/mobile` and uses the
 bootstrap token already embedded in the workbench HTML.
 
 ## Build the APK
