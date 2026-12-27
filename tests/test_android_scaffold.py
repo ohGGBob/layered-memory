@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import http.client
 import json
+import shutil
 import subprocess
 import tempfile
 import threading
@@ -102,17 +103,20 @@ class AndroidScaffoldTests(unittest.TestCase):
         self.assertIn("X-LM-Operator-Token", client)
 
     def test_build_and_smoke_scripts_are_valid_bash(self) -> None:
+        bash = shutil.which("bash")
         for rel in ("android/build_apk.sh", "android/emulator_smoke.sh"):
             path = ROOT / rel
             self.assertTrue(path.is_file(), rel)
-            proc = subprocess.run(
-                ["bash", "-n", str(path)],
-                check=False,
-                capture_output=True,
-                text=True,
-            )
-            self.assertEqual(proc.returncode, 0, proc.stderr)
             text = _read(path)
+            self.assertNotIn("\r\n", text)
+            if bash is not None:
+                proc = subprocess.run(
+                    [bash, "-n", str(path)],
+                    check=False,
+                    capture_output=True,
+                    text=True,
+                )
+                self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
             self.assertIn("SPDX-License-Identifier: MIT", text)
         build = _read(ANDROID / "build_apk.sh")
         for token in ("aapt2", "javac", "d8", "zipalign", "apksigner", "layered-memory-debug.apk"):
