@@ -1327,6 +1327,12 @@ class StudyWebServerTest(unittest.TestCase):
         self.assertIn("esc(shaPrefix)", html)
         self.assertIn("esc(counts.new)", html)
         self.assertIn("esc(row.summary", html)
+        self.assertIn("invalidateSyncPreview", html)
+        self.assertIn("clearSyncState", html)
+        self.assertIn("SYNC_BUNDLE_MAX_BYTES", html)
+        self.assertIn("setSyncBusy", html)
+        self.assertIn("readAsArrayBuffer", html)
+        self.assertIn("fatal: true", html)
 
         self._capture_and_confirm(
             app, port,
@@ -1436,6 +1442,21 @@ class StudyWebServerTest(unittest.TestCase):
         self.assertIsNotNone(hit_again)
         assert hit_again is not None
         self.assertEqual(hit_again.summary, "desktop lunch is wonton noodles")
+
+    def test_sync_bundle_ui_clears_preview_on_course_or_content_change(self) -> None:
+        html = (Path(__file__).resolve().parents[1] / "src" / "layered_memory" / "study_ui.html").read_text(
+            encoding="utf-8"
+        )
+        self.assertIn("function invalidateSyncPreview()", html)
+        self.assertIn("function clearSyncState()", html)
+        self.assertIn("clearSyncState();", html)
+        self.assertIn("StudyStore.syncPreviewFingerprint !== syncImportFingerprint", html)
+        self.assertIn("f.size > SYNC_BUNDLE_MAX_BYTES", html)
+        self.assertIn("if (StudyStore.syncBusy) return;", html)
+        switch_idx = html.index("function switchCourse(nextCourse)")
+        switch_body = html[switch_idx:switch_idx + 1800]
+        self.assertIn("clearSyncState();", switch_body)
+        self.assertIn("invalidateSyncPreview();", html)
 
 
 if __name__ == "__main__":
