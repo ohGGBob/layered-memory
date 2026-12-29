@@ -4,6 +4,9 @@ From user zip `upstream-fixed-layered-memory.zip` through local overnight track 
 
 ## Unreleased
 
+- Parallel test runner isolation for SQLite concurrent writers:
+  - Added `test_invariants` to `_SERIAL_ISOLATED_MODULES` in `scripts/run_tests_parallel.py` so `ConstraintAndConcurrencyTests` no longer contend with other worker processes on Windows CPU/NTFS locks.
+
 - Sync bundle round-trip integrity for integral floating-point timestamps:
   - Native Android export now writes `mobile_runtime.export_sync_bundle_json()` unchanged. The previous `org.json.JSONObject` reserialize rewrote values such as `1798565094.0` to `1798565094` and made a freshly exported file fail SHA-256 verification.
   - StudyLedger `POST /api/study/sync/export` still returns the bundle object for existing callers and also returns `bundle_json` from `dump_sync_bundle`. The web panel downloads and reimports that exact text, sending the JSON string to preview/apply so the browser does not rewrite numbers. Tamper detection stays strict; checksums are never recomputed to paper over a rewrite.
