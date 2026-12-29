@@ -6,6 +6,7 @@ From user zip `upstream-fixed-layered-memory.zip` through local overnight track 
 
 - Parallel test runner isolation for SQLite concurrent writers:
   - Added `test_invariants` to `_SERIAL_ISOLATED_MODULES` in `scripts/run_tests_parallel.py` so `ConstraintAndConcurrencyTests` no longer contend with other worker processes on Windows CPU/NTFS locks.
+  - Relaxed only the wall-clock ceilings in `tests/test_concurrency_and_scale.py` (`join` timeout and elapsed limit are platform-aware) and joined every worker before asserting none are alive, so a Windows timeout cannot leak an open `stress.db` handle. Correctness, integrity, schema, and lock-error assertions are unchanged.
 
 - Sync bundle round-trip integrity for integral floating-point timestamps:
   - Native Android export now writes `mobile_runtime.export_sync_bundle_json()` unchanged. The previous `org.json.JSONObject` reserialize rewrote values such as `1798565094.0` to `1798565094` and made a freshly exported file fail SHA-256 verification.
