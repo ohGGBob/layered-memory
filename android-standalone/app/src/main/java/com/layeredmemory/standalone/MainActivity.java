@@ -266,6 +266,11 @@ public final class MainActivity extends Activity {
                     }
 
                     @Override
+                    public String callText(String method, Object... args) throws Exception {
+                        return MainActivity.this.callText(method, args);
+                    }
+
+                    @Override
                     public boolean engineReady() {
                         return engineReady;
                     }
@@ -749,6 +754,14 @@ public final class MainActivity extends Activity {
         PyObject result = runtime.callAttr(method, args);
         String json = runtime.callAttr("to_json", result).toString();
         return new JSONObject(json);
+    }
+
+    private String callText(String method, Object... args) throws Exception {
+        if (runtime == null) {
+            throw new IllegalStateException("Python runtime is not ready");
+        }
+        PyObject result = runtime.callAttr(method, args);
+        return result == null ? "" : result.toString();
     }
 
     private void waitForEngine() {

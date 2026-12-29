@@ -46,6 +46,8 @@ final class SyncBundlePanel {
     interface Bridge {
         JSONObject callJson(String method, Object... args) throws Exception;
 
+        String callText(String method, Object... args) throws Exception;
+
         boolean engineReady();
     }
 
@@ -197,12 +199,13 @@ final class SyncBundlePanel {
     private void prepareExport() {
         try {
             ensureRoot();
-            JSONObject exported = bridge.callJson("export_sync_bundle");
-            if (!exported.optBoolean("ok", false)) {
+            // Write the exact Python dump. org.json.JSONObject.toString()
+            // rewrites integral floats such as 1798565094.0 into 1798565094
+            // and would make a freshly exported file fail sha256 verification.
+            String json = bridge.callText("export_sync_bundle_json");
+            if (json == null || json.trim().isEmpty()) {
                 throw new IOException("export failed");
             }
-            exported.remove("ok");
-            String json = exported.toString(2) + "\n";
             SyncBundleIo.encodeUtf8(json);
             writePrivate(exportFile(), json);
             hasExport = true;

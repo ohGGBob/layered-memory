@@ -12,6 +12,7 @@ import unittest
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
+from layered_memory import Draft
 from layered_memory.sync_bundle import verify_sync_bundle
 
 
@@ -67,6 +68,9 @@ class AndroidNativeSyncUiTests(unittest.TestCase):
         self.assertIn("preview_sync_import", panel)
         self.assertIn("apply_sync_import", panel)
         self.assertIn("export_sync_bundle", panel)
+        self.assertIn("export_sync_bundle_json", panel)
+        self.assertIn("callText", panel)
+        self.assertNotIn("exported.toString(2)", panel)
         self.assertIn("AlertDialog", panel)
         self.assertIn("sync_apply_confirm", panel)
         self.assertIn("conflictPolicy = \"skip\"", panel)
@@ -149,7 +153,64 @@ class AndroidNativeSyncUiTests(unittest.TestCase):
         self.assertEqual(preview["identical"], 1)
         source = _read(RUNTIME)
         self.assertIn("never logs bundle contents or operator tokens", source)
+        self.assertIn("def export_sync_bundle_json", source)
         self.assertNotIn("Log.d", source)
+
+    def _seed_runtime_memory(self, runtime: object, *, now: float, key: str) -> None:
+        service = runtime._STATE["service"]
+        access = runtime._access()
+        point = service.record_point(access, key, key + " body", source_key=key, now=now)
+        admission = service.consolidate(
+            access,
+            point,
+            Draft(key + " summary", key),
+            admission_score=1,
+            now=now,
+        )
+        self.assertIsNotNone(admission.memory_id)
+
+    def test_native_runtime_json_round_trip_integral_and_fractional_timestamps(self) -> None:
+        runtime = _load_runtime()
+        temp = tempfile.TemporaryDirectory(prefix="lm-android-sync-ts-")
+        self.addCleanup(temp.cleanup)
+        self.addCleanup(runtime.stop_server)
+
+        for label, now in (("integral", 1798565094.0), ("fractional", 1798565094.25)):
+            db_path = Path(temp.name) / f"{label}.db"
+            runtime.stop_server()
+            status = runtime.init_and_start_server(str(db_path), "127.0.0.1", 0)
+            self.assertTrue(status["ok"], status)
+            self._seed_runtime_memory(runtime, now=now, key=f"meal-{label}")
+            dumped = runtime.export_sync_bundle_json()
+            self.assertIsInstance(dumped, str)
+            self.assertTrue(verify_sync_bundle(dumped)["valid"], dumped)
+            started = json.loads(dumped)["items"][0]["started"]
+            self.assertEqual(started, now)
+            if label == "integral":
+                self.assertIn("1798565094.0", dumped)
+                rewritten = _js_rewrite_integral_floats(dumped)
+                self.assertNotEqual(rewritten, dumped)
+                rejected = verify_sync_bundle(rewritten)
+                self.assertFalse(rejected["valid"])
+                self.assertTrue(
+                    any("sha256 mismatch" in error for error in rejected["errors"])
+                )
+            preview = runtime.preview_sync_import(dumped)
+            self.assertTrue(preview["ok"], preview)
+            self.assertEqual(preview["identical"], 1)
+
+
+def _js_rewrite_integral_floats(text: str) -> str:
+    def convert(value: object) -> object:
+        if isinstance(value, float) and value.is_integer():
+            return int(value)
+        if isinstance(value, dict):
+            return {str(key): convert(item) for key, item in value.items()}
+        if isinstance(value, list):
+            return [convert(item) for item in value]
+        return value
+
+    return json.dumps(convert(json.loads(text)), ensure_ascii=False)
 
 
 if __name__ == "__main__":

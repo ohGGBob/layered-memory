@@ -2433,7 +2433,11 @@
       try {
         const r = await StudyApi.post("/api/study/sync/export", { limit: 500 });
         const bundle = r.result || {};
-        StudyStore.syncBundleText = JSON.stringify(bundle, null, 2);
+        // Prefer the exact Python dump. JSON.parse/JSON.stringify rewrites
+        // integral floats such as 1798565094.0 and breaks items SHA-256.
+        StudyStore.syncBundleText = (typeof r.bundle_json === "string" && r.bundle_json)
+          ? r.bundle_json
+          : JSON.stringify(bundle, null, 2);
         StudyStore.lastSyncExport = {
           item_count: r.item_count != null ? r.item_count : ((bundle.items && bundle.items.length) || 0),
           sha256: r.sha256 || bundle.sha256 || "",
@@ -2534,7 +2538,7 @@
       };
     }
 
-    function parseSyncImportBundle() {
+    function readSyncImportRaw() {
       const area = document.getElementById("sync-import-json");
       const raw = area ? area.value : (StudyStore.syncImportDraft || "");
       StudyStore.syncImportDraft = raw;
@@ -2546,7 +2550,7 @@
       if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
         throw new Error("同步包必须是 JSON 对象");
       }
-      return parsed;
+      return raw;
     }
 
     const btnPreviewSync = document.getElementById("btn-preview-sync-bundle");
@@ -2554,10 +2558,8 @@
       if (StudyStore.syncBusy) return;
       setSyncBusy(true);
       try {
-        const bundle = parseSyncImportBundle();
-        const area = document.getElementById("sync-import-json");
-        const raw = area ? area.value : (StudyStore.syncImportDraft || "");
-        const r = await StudyApi.post("/api/study/sync/preview", { bundle });
+        const raw = readSyncImportRaw();
+        const r = await StudyApi.post("/api/study/sync/preview", { bundle: raw });
         StudyStore.lastSyncPreview = r.result;
         StudyStore.lastSyncApply = null;
         StudyStore.syncPreviewFingerprint = syncImportFingerprint(raw);
@@ -2573,13 +2575,13 @@
       if (StudyStore.syncBusy) return;
       setSyncBusy(true);
       try {
-        const bundle = parseSyncImportBundle();
+        const raw = readSyncImportRaw();
         const policy = (document.getElementById("sync-conflict-policy") || {}).value
           || StudyStore.syncConflictPolicy
           || "skip";
         StudyStore.syncConflictPolicy = policy;
         const r = await StudyApi.post("/api/study/sync/apply", {
-          bundle,
+          bundle: raw,
           conflict_policy: policy,
         });
         StudyStore.lastSyncApply = r.result;
