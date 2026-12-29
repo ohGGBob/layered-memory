@@ -21,7 +21,7 @@ bash scripts/check_morning.sh    # preferred one-shot gate
 ./run_tests.sh
 ```
 
-Package **0.4.2** · **534 tests**.
+Package **0.4.2** · **950 tests**.
 
 ## Where things live
 
@@ -47,6 +47,7 @@ Package **0.4.2** · **534 tests**.
 | `src/layered_memory/grounding.py` | Deterministic claim grounding and L1-safe memory provenance |
 | `src/layered_memory/batch.py` | Public-API JSONL import/export |
 | `src/layered_memory/web.py` / `web_ui.html` / `web_ui.py` | Optional loopback local acceptance console and offline workbench |
+| `android/` | Gradle-free debug APK companion (`com.layeredmemory.app`) and emulator smoke scripts |
 | `src/layered_memory/study_*.py` / `study_ui.html` | Optional StudyLedger sidecar modules & mobile PWA (`docs/STUDYLEDGER.md`) |
 | `tests/` | Original 9 + characterization suite |
 | `docs/PRINCIPLES.md` | Paper-like principles (Chinese) |

@@ -48,10 +48,11 @@ Documentation = "README.md"
 "Principles Paper" = "docs/PRINCIPLES.md"
 
 [tool.setuptools.package-data]
-layered_memory = ["py.typed", "web_ui.html", "study_ui.html"]
+layered_memory = ["py.typed", "web_ui.html", "web_mobile.html", "study_ui.html"]
 
 [project.optional-dependencies]
-dev = ["mypy>=1.8", "build"]
+backup = ["cryptography>=44.0.1"]
+dev = ["mypy>=1.8", "build", "cryptography>=44.0.1"]
 
 [tool.mypy]
 python_version = "3.10"
@@ -63,4 +64,8 @@ pretty = true
 show_error_codes = true
 # MemoryService keeps upstream-style light annotations; default mypy still
 # type-checks call sites in cli/batch. Do not flip service.py just for typing.
+
+[[tool.mypy.overrides]]
+module = ["cryptography", "cryptography.*"]
+ignore_missing_imports = true
 

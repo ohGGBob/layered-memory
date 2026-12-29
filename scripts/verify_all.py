@@ -87,6 +87,23 @@ def check_spdx_headers(root: Path = ROOT) -> None:
         root / "src" / "layered_memory" / "__init__.py",
         root / "src" / "layered_memory" / "__main__.py",
         root / "src" / "layered_memory" / "backup.py",
+        root / "src" / "layered_memory" / "backup_crypto.py",
+        root / "src" / "layered_memory" / "backup_alerts.py",
+        root / "src" / "layered_memory" / "backup_auto.py",
+        root / "src" / "layered_memory" / "backup_drill.py",
+        root / "src" / "layered_memory" / "backup_health.py",
+        root / "src" / "layered_memory" / "backup_incident.py",
+        root / "src" / "layered_memory" / "backup_metrics.py",
+        root / "src" / "layered_memory" / "backup_monitor.py",
+        root / "src" / "layered_memory" / "backup_monitor_store.py",
+        root / "src" / "layered_memory" / "backup_files.py",
+        root / "src" / "layered_memory" / "backup_points.py",
+        root / "src" / "layered_memory" / "backup_publish.py",
+        root / "src" / "layered_memory" / "backup_recover.py",
+        root / "src" / "layered_memory" / "backup_retention.py",
+        root / "src" / "layered_memory" / "backup_retire.py",
+        root / "src" / "layered_memory" / "recovery.py",
+        root / "src" / "layered_memory" / "study_transaction.py",
         root / "src" / "layered_memory" / "batch.py",
         root / "src" / "layered_memory" / "cli.py",
         root / "examples" / "api_optin_042.py",
@@ -236,6 +253,23 @@ def check_py_compile(root: Path = ROOT) -> None:
     print(f"  compiled {len(targets)} Python files OK")
 
 
+def _annotate_test_failures(stderr: str) -> None:
+    """Publish test identifiers and source locations without raw failure data."""
+    for block in re.split(r"(?m)^={60,}$", stderr):
+        header = re.match(r"\s*(FAIL|ERROR): (\w+) \(([\w.]+)\)", block, re.ASCII)
+        if not header:
+            continue
+        kind, method, test = header.groups()
+        frames = re.findall(r'File "[^"\n]*[/\\]tests[/\\](test_\w+\.py)", line (\d+)', block, re.ASCII)
+        location = ""
+        if frames:
+            # Select the individual test call site before shared assertion helpers.
+            module, line = frames[0]
+            location = f" file=tests/{module},line={line}"
+        identifier = test if test.endswith("." + method) else f"{test}.{method}"
+        print(f"::error{location}::{kind} {identifier}", flush=True)
+
+
 def check_unit_tests(root: Path = ROOT) -> None:
     print("== [7/9] unit test suite ==")
     env = os.environ.copy()
@@ -254,6 +288,8 @@ def check_unit_tests(root: Path = ROOT) -> None:
     )
     if proc.returncode != 0:
         sys.stderr.write(proc.stdout + "\n" + proc.stderr + "\n")
+        if os.environ.get("GITHUB_ACTIONS") == "true":
+            _annotate_test_failures(proc.stderr)
         raise RuntimeError(f"unittest exited with code {proc.returncode}")
     # unittest writes its summary to stderr. Tests may print unrelated
     # diagnostics to stdout, including the output of the repository gates.
@@ -432,9 +468,88 @@ def _check_installed_backup(venv_dir: Path, scratch: Path) -> None:
         "--question", "q", "--answer", "a", "--source-key", "example", "--summary", "snapshot",
     )
     mid = seeded["admission"]["memory_id"]
+    # This venv deliberately has no extras. Never allow a missing encryption
+    # dependency to silently downgrade a backup to a plaintext archive.
+    unavailable = subprocess.run(
+        [str(backup), "create", "--db", "source.db", "-o", "sealed.lmb", "--password-file", "-"],
+        input=b"packaging-smoke\n", cwd=scratch, env=env, capture_output=True,
+    )
+    if (unavailable.returncode != 2 or json.loads(unavailable.stderr)["code"] != "encryption_unavailable"
+            or (scratch / "sealed.lmb").exists()):
+        raise RuntimeError("Missing encryption support did not fail safely")
+    scheduled = subprocess.run(
+        [str(backup), "auto", "--db", "source.db", "--dir", "scheduled", "--password-file", "-", "--prune"],
+        input=b"packaging-smoke\n", cwd=scratch, env=env, capture_output=True,
+    )
+    if (scheduled.returncode != 2 or json.loads(scheduled.stderr)["code"] != "encryption_unavailable"
+            or any((scratch / "scheduled").rglob("*.lmb")) or (scratch / "scheduled/.lm-auto.json").exists()):
+        raise RuntimeError("Automatic backups must fail closed without encryption support")
+    # Both managed recovery commands must be present without extras. A typo
+    # in the repository path cannot create a source or an output directory.
+    for operation, options in (("points", []), ("recover", ["--to", "managed-copy"])):
+        attempt = subprocess.run(
+            [str(backup), operation, "--dir", "missing", "--password-file", "-", *options],
+            input=b"packaging-smoke\n", cwd=scratch, env=env, capture_output=True,
+        )
+        if (attempt.returncode != 2 or attempt.stdout or json.loads(attempt.stderr)["operation"] != operation
+                or (scratch / "missing").exists() or (scratch / "managed-copy").exists()
+                or b"packaging-smoke" in attempt.stderr):
+            raise RuntimeError("Installed recovery command failed to reject a missing repository")
+
+    # An absent repository should be reported without initializing it.
+    # The isolated CLI must be able to deliver a local event without extras.
+    check = subprocess.run(
+        [str(backup), "health", "--dir", "missing", "--require-drill",
+         "--password-file", "-", "--alert-dir", "alerts"],
+        input=b"packaging-smoke\n", cwd=scratch, env=env, capture_output=True,
+    )
+    alerts = list((scratch / "alerts").glob("lm-alert-*.json"))
+    if (check.returncode != 1 or (scratch / "missing").exists()
+            or "repository_unavailable" not in json.loads(check.stdout)["issues"]
+            or len(alerts) != 1 or json.loads(alerts[0].read_bytes())["code"] != "unhealthy"
+            or b"packaging-smoke" in check.stdout + check.stderr + alerts[0].read_bytes()):
+        raise RuntimeError("Installed health check or private failure notification failed")
+    # Run separate processes against a missing repository. Consecutive
+    # failures must publish exactly one incident without needing any extras.
+    for phase in ("failing", "open", "open"):
+        observed = subprocess.run(
+            [str(backup), "monitor", "--dir", "missing", "--state-dir", "monitor",
+             "--password-file", "-", "--alert-dir", "notices"],
+            input=b"packaging-smoke\n", cwd=scratch, env=env, capture_output=True,
+        )
+        if observed.returncode != 1 or json.loads(observed.stdout)["phase"] != phase:
+            raise RuntimeError("Installed backup monitor did not persist its incident")
+    state = run(backup, "monitor-status", "--state-dir", "monitor")
+    notices = list((scratch / "notices").glob("lm-alert-*.json"))
+    if (state["failures"] != 3 or state["pending"] or (scratch / "missing").exists()
+            or len(notices) != 1 or json.loads(notices[0].read_bytes())["event"] != "backup_failure"
+            or b"packaging-smoke" in (scratch / "monitor/.lm-monitor.json").read_bytes()):
+        raise RuntimeError("Installed backup monitor delivery or status check failed")
+    metrics = subprocess.run(
+        [str(backup), "monitor-status", "--state-dir", "monitor", "--format", "prometheus", "--fail-on-error"],
+        cwd=scratch, env=env, capture_output=True,
+    )
+    if (metrics.returncode != 1 or metrics.stderr or b"\r" in metrics.stdout
+            or b'layered_memory_backup_monitor_phase{phase="open"} 1\n' not in metrics.stdout):
+        raise RuntimeError("Installed monitor did not export the open incident")
+    retry = run(backup, "monitor-retry", "--dir", "missing", "--state-dir", "monitor",
+                "--alert-dir", "notices", "--execute")
+    if (not retry["executed"] or retry["pending_before"] or retry["last_check"] != state["last_check"]
+            or retry["failures"] != 3 or (scratch / "missing").exists()):
+        raise RuntimeError("Installed notification retry changed the monitor heartbeat")
     created = run(backup, "create", "--db", "source.db", "-o", "backup.lmb")
+    drill = subprocess.run(
+        [str(backup), "drill", "--archive", "backup.lmb", "--password-file", "-"],
+        input=b"packaging-smoke\n", cwd=scratch, env=env, capture_output=True,
+    )
+    if drill.returncode != 2 or b"drill_failed" not in drill.stderr or drill.stdout:
+        raise RuntimeError("Recovery drill did not reject plaintext safely")
     checked = run(backup, "verify", "backup.lmb")
-    restored = run(backup, "restore", "backup.lmb", "--to", "restored")
+    recovery = run(backup, "plan", "backup.lmb", "--against", "source.db")
+    if recovery["blocked"] or any(recovery["changes"].values()):
+        raise RuntimeError("Fresh backup differs from its source")
+    restored = run(backup, "restore", "backup.lmb", "--to", "restored",
+                   "--against", "source.db", "--expect-plan", recovery["plan_id"])
     if created["files"] != checked["files"] or restored["files"] != checked["files"]:
         raise RuntimeError("Installed backup commands returned inconsistent manifests")
 
@@ -447,6 +562,18 @@ def _check_installed_backup(venv_dir: Path, scratch: Path) -> None:
     applied = run(cli, *decay, "--expect-plan", preview["plan_id"])
     if not preview["actions"] or applied["actions"] != preview["actions"]:
         raise RuntimeError("Installed guarded decay did not apply the previewed actions")
+
+    # This archive would resurrect the forgotten memory in the restored copy.
+    current = str(Path("restored") / "memory.db")
+    blocked = run(backup, "plan", "backup.lmb", "--against", current)
+    if not blocked["blocked"] or "forgotten_memories" not in blocked["blockers"]:
+        raise RuntimeError("Restore preview did not detect a forgotten memory")
+    refused = subprocess.run(
+        [str(backup), "restore", "backup.lmb", "--to", "refused", "--against", current,
+         "--expect-plan", blocked["plan_id"]], cwd=scratch, env=env, capture_output=True,
+    )
+    if refused.returncode != 2 or (scratch / "refused").exists():
+        raise RuntimeError("Guarded restore failed to block a privacy regression")
 
 
 def check_packaging(
@@ -517,6 +644,23 @@ def check_packaging(
                 "examples/api_optin_042.py",
                 "src/layered_memory/py.typed",
                 "src/layered_memory/backup.py",
+                "src/layered_memory/backup_crypto.py",
+                "src/layered_memory/backup_alerts.py",
+                "src/layered_memory/backup_auto.py",
+                "src/layered_memory/backup_drill.py",
+                "src/layered_memory/backup_health.py",
+                "src/layered_memory/backup_incident.py",
+                "src/layered_memory/backup_metrics.py",
+                "src/layered_memory/backup_monitor.py",
+                "src/layered_memory/backup_monitor_store.py",
+                "src/layered_memory/backup_files.py",
+                "src/layered_memory/backup_points.py",
+                "src/layered_memory/backup_publish.py",
+                "src/layered_memory/backup_recover.py",
+                "src/layered_memory/backup_retention.py",
+                "src/layered_memory/backup_retire.py",
+                "src/layered_memory/recovery.py",
+                "src/layered_memory/study_transaction.py",
                 "src/layered_memory/snapshots.py",
                 "src/layered_memory/ingest.py",
                 "src/layered_memory/timeline.py",
@@ -593,7 +737,7 @@ def check_packaging(
             raise RuntimeError(f"Unexpected smoke output: {smoke_out}")
 
         _check_installed_backup(venv_dir, wheel_dir)
-        print(f"  wheel={wheel_path.name} + sdist + isolated CLI/API, backup & guarded decay smoke OK")
+        print(f"  wheel={wheel_path.name} + sdist + isolated CLI/API, backup, guarded restore & decay smoke OK")
     finally:
         shutil.rmtree(wheel_dir, ignore_errors=True)
         shutil.rmtree(venv_dir, ignore_errors=True)

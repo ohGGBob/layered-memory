@@ -25,15 +25,15 @@ Schema v4 的本地分层记忆库：对话观测点、可确认的摘要与字�
 
 ```bash
 python3 -m venv .venv
-.venv/bin/pip install -e .
+.venv/bin/pip install -e '.[dev]'
 ./run_tests.sh
 # 或：
 .venv/bin/python -m unittest discover -s tests -v
 ```
 
-不安装也可以：`PYTHONPATH=src python3 -m unittest discover -s tests -v`。
+也可以直接运行 `PYTHONPATH=src python3 -m unittest discover -s tests -v`。缺少加密扩展时跳过加密测试。
 
-用户交付的原始 9 项回归在 `tests/test_layered_memory.py`；另有 invariants、CLI、session REPL、durability、batch、并发衰减、search levels、跨平台门禁、可选本地验收控制台、StudyLedger 学迹模块/前端框架、可选 MCP stdio 服务、只读 doctor 诊断、检索质量基准、多进程压力、对抗 fuzz、记忆图谱多跳召回、防篡改审计日志、可验证快照包、确定性记忆去重/冲突整合、确定性 token 预算上下文打包、幂等结构化导入/L1 Markdown 导出、情景时间线/会话摘要/衰减预测、声明式策略/保留配额/密钥卫生、可验证多智能体交接包、本地 Web 工作台、可解释召回调试、受保护记忆暂存审阅、只读多库联邦召回、确定性记忆监视告警与声明溯源/主张接地等表征测试。全量 **534** 项（分文件表见 `ACCEPTANCE-DRAFT.md`）。
+用户交付的原始 9 项回归在 `tests/test_layered_memory.py`；另有 invariants、CLI、session REPL、durability、batch、并发衰减、search levels、跨平台门禁、可选本地验收控制台、StudyLedger 学迹模块/前端框架、可选 MCP stdio 服务、只读 doctor 诊断、检索质量基准、多进程压力、对抗 fuzz、记忆图谱多跳召回、防篡改审计日志、可验证快照包、确定性记忆去重/冲突整合、确定性 token 预算上下文打包、幂等结构化导入/L1 Markdown 导出、情景时间线/会话摘要/衰减预测、声明式策略/保留配额/密钥卫生、可验证多智能体交接包、本地 Web 工作台、可解释召回调试、受保护记忆暂存审阅、只读多库联邦召回、确定性记忆监视告警与声明溯源/主张接地等表征测试。全量 **950** 项（分文件表见 `ACCEPTANCE-DRAFT.md`）。
 
 跨平台统一一门闸（支持 Windows / macOS / Linux，无需 Bash）：
 
@@ -247,6 +247,22 @@ layered-memory --db memory.db --owner u --session s --project p provenance --id 
 
 本地控制台提供需鉴权的只读 `POST /api/grounding/verify` 与 `GET /api/grounding/provenance`。`GET /api/workbench/capabilities` 报告 `"grounding": true`，不增加工作台面板数。MCP 只读工具为 `memory_ground_claim` 与 `memory_provenance`；`--read-only` 下仍可用，客户端不能覆盖 `owner` / permissions / `now`。
 
+### Android 伴侣与 APK
+
+可选 `android/` 目录提供无 Gradle 的调试 APK（`com.layeredmemory.app`，minSdk 24 / targetSdk 33）。`bash android/build_apk.sh` 使用本机 Android SDK 33 的 `aapt2` / `javac` / `d8` / `zipalign` / `apksigner` 生成 `android/out/layered-memory-debug.apk`。应用包含工作台 WebView、原生快速记录/检索、离线 SQLite 队列（pending/synced 计数、Inspect pending、Clear synced、Retry failed）与 **Sync to Server**，以及 `ACTION_SEND` 文本分享入口。连接配置会持久化服务器 URL 与操作者令牌，并可一键切换 `127.0.0.1`（ADB reverse / Termux）、`10.0.2.2`（模拟器）与自定义 LAN IP。`.github/workflows/android-apk.yml` 可在 GitHub Actions 下载最新调试 APK。详见 [`android/README.md`](android/README.md)。
+
+可选 `android-standalone/` 目录提供 Gradle + Chaquopy 独立离线 APK（`com.layeredmemory.standalone`，minSdk 24 / targetSdk 34，ABI `arm64-v8a` + `x86_64`）。它把仓库 `src/layered_memory/` 真引擎打进 APK，在手机内部存储创建 Schema v4 数据库，并在本机 loopback 启动 `layered-memory-web`，无需电脑或 `adb reverse`。详见 [`android-standalone/README.md`](android-standalone/README.md)。
+
+在独立版的 **Recall & Decay → Export encrypted backup** 中输入并确认口令，再用系统文件选择器保存 `.lmb`。备份覆盖所有用户，含已配对的 StudyLedger 学习记录。应用会回读文件，确认保存完整。请单独保管口令，丢失后无法重置。桌面端在仓库根目录运行以下命令，用实际文件名替换 `phone.lmb`，恢复目录须尚不存在。
+
+```bash
+python -m pip install ".[backup]"
+layered-memory-backup verify phone.lmb --encrypt
+layered-memory-backup restore phone.lmb --encrypt --to recovered-phone
+```
+
+旧版独立 APK 生成的同名后缀文件可能是明文单库快照。请按[旧快照说明](android-standalone/README.md#legacy-snapshots)处理。独立版暂未提供在手机上覆盖还原的操作。
+
 ### 本地 Web 工作台
 
 可选 `layered-memory-web` 单页控制台在保留原有 remember / recall / confirm / forget / scopes / search 验收功能的同时，提供 10 个离线工作台标签页：Overview & Health（`GET /api/health/doctor`、`GET /api/audit/verify`）、Context Packer（`POST /api/pack`）、Timeline & Digest（`GET /api/timeline`、`GET /api/digest`）、Policy & Secret Scan（`POST /api/policy/check`、`POST /api/policy/scan`）、Graph & Consolidate（`GET /api/graph/recall`、`GET /api/graph/neighbors`、只读 `GET /api/consolidate/plan`）、Handoff & Export（`POST /api/handoff/export`、`POST /api/handoff/verify`、`GET /api/export/markdown`）、Explain / Why-Not（`GET /api/recall/explain`、`GET /api/recall/why-not`）、Staging Review Queue（`GET /api/staging/proposals`、`POST /api/staging/propose`、默认 dry-run 的 `POST /api/staging/review`）、Federation（`GET /api/federation/sources`、`GET /api/federation/recall`、`POST /api/federation/pack`）、Watchlist & Alerts（`GET /api/watches`、`POST /api/watches`、`POST /api/watches/remove`、`DELETE /api/watches`、`GET /api/watches/evaluate`）。`--read-only` 时隐藏提案提交、执行审阅与监视增删，仍可列出与 dry-run 预演。页面零 CDN / 外部字体 / 外部脚本，动态内容经 `textContent` / `document.createElement` 渲染。只读 `GET /api/workbench/capabilities` 需操作者令牌，不访问数据库，JSON `allow_nan=False`，返回 10 个模块、路由清单、服务器 `read_only` 模式与已注册 `federated_sources` 计数。
@@ -264,19 +280,92 @@ layered-memory snapshot diff --a before.tar.gz --b after.tar.gz
 
 本地控制台提供 `GET /api/snapshots`、`POST /api/snapshots/create`、`POST /api/snapshots/verify`（需操作者令牌与同源校验）。包名不得含路径分隔符或 `..`，且只能落在服务器配置的 `snapshots_dir`（默认 `<db_parent>/snapshots`）。MCP 只读资源为 `memory://snapshot-readiness`，报告库大小、WAL 状态、companion 表与审计链头，不暴露任意路径。
 
+单库 `snapshot` 使用明文归档，仅保留主库。恢复学迹数据时需要同一次联合提交的旁路库。建议使用下方双库备份命令。
+
 ### 备份与衰减预演
 
-在已有的主库上，先暂停学迹写入，再创建并验证备份。归档是**所有用户的未加密原始数据**，请保存在受限目录。默认包含同目录下已有的 `memory.study.db`。
+主库与学迹旁路库可以在线一起备份。安装加密扩展后，使用 `--encrypt` 安全输入口令。归档包含所有用户的私密数据，包括已隐藏的对话。请把口令与归档分开保管。
 
 ```bash
-layered-memory-backup create --db memory.db -o before.lmb
-layered-memory-backup verify before.lmb
+python -m pip install -e '.[backup]'
+layered-memory-backup create --db memory.db -o before.lmb --encrypt
+layered-memory-backup verify before.lmb --encrypt
 layered-memory --db memory.db --owner u --session s decay --only-project p --dry-run
 ```
 
+自动化任务可改用 `--password-file /secure/backup.key` 或 `--password-file -`。为兼容旧脚本，`create` 省略两种口令选项时仍创建明文归档并提示警告。要求加密时，缺少依赖、口令错误或认证失败都会中止操作。
+
+学迹采集、纠错、复习、遗忘及导入在一个 SQLite 事务中提交。双库的提交标记不一致时，工具会拒绝混用两份数据。可运行 `layered-memory doctor --db memory.db --json` 检查默认旁路库。
+
 核对操作列表后，用返回的 `now` 和 `plan_id`，保持范围不变，执行 `--now "$at" decay --only-project p --expect-plan "$plan"`。计划发生变化时整次拒绝。两套本地 Web 界面也支持预演、取消和确认。
 
-使用 `layered-memory-backup restore before.lmb --to recovered` 恢复到新目录。原库保持原样。完整演练和适用边界见[备份、恢复与衰减操作手册](docs/OPERATIONS.md)。
+**恢复前核对删除与权限变化。** 当现用库仍可读取时，先对比两份数据库。预检只返回汇总数量和风险项。核对差异后，将报告中的 `plan_id` 赋给 `approved` 再执行恢复。
+
+```bash
+layered-memory-backup plan before.lmb --against memory.db --encrypt --fail-on-risk
+layered-memory-backup restore before.lmb --to recovered --encrypt \
+  --against memory.db --expect-plan "$approved"
+```
+
+两步之间数据发生变化，或者恢复会带回已遗忘的内容时，工具会拒绝发布。恢复只写入新目录。现用库已丢失时可使用 `restore before.lmb --to recovered --encrypt`，此时只能验证归档本身。
+
+使用 `layered-memory-backup rekey before.lmb --encrypt -o rotated.lmb` 轮换口令。为旧明文归档加密时省略 `--encrypt`，新归档始终使用加密。原归档保持不变。详见[备份、恢复与衰减操作手册](docs/OPERATIONS.md)。
+
+### 自动备份与旧归档清理
+
+```bash
+# 到期时创建并回读验证加密备份。可交给定时任务反复运行，或加 --watch 在前台持续运行。
+layered-memory-backup auto --db memory.db --dir backups --password-file /secure/backup.key
+# 只预览保留原因、删除候选和候选总字节数。
+layered-memory-backup prune --dir backups --password-file /secure/backup.key
+```
+
+默认每 24 小时备份一次，保留最近 7 份、最近 7 个有备份的日、4 个周和 6 个月各自的最新一份，以及不足 24 小时的全部备份。按 UTC 计算，取并集。默认不删除。手动执行 `prune` 要求同时提供 `--execute --expect-plan <plan_id>`。也可显式使用 `auto --prune`，在新备份成功后自动清理。手工旧归档需用 `retire` 核验加密替代件。详见[调度、保留和清理指南](docs/OPERATIONS.md#自动备份与保留策略)。
+
+### 选择自动备份恢复点
+
+```bash
+layered-memory-backup points --dir backups --password-file /secure/backup.key --limit 5
+layered-memory-backup recover --dir backups --password-file /secure/backup.key \
+  --against memory.db --to recovered
+```
+
+`points` 逐份验证列出的归档，保留缺失或损坏的记录。`recover` 默认预演恢复最新登记点。也可用 `--point-id` 指定一份，或用 `--at-or-before` 选择指定时刻及以前的最新一份。选中点无法验证时停止。核对报告后以相同参数加上 `--execute --expect-plan '<顶层 plan_id>'`，只会发布到新目录。详见[选择和恢复托管备份](docs/OPERATIONS.md#选择和恢复托管备份)。
+
+### 备份健康检查、恢复演练与告警
+
+```bash
+# 每份新备份都在私有临时目录执行一次真实恢复，演练通过后才允许自动清理
+layered-memory-backup auto --db memory.db --dir backups --password-file /secure/backup.key \
+  --watch --drill --prune --alert-dir alerts
+
+# 在另一项定时任务中独立检查，备份进程停止后也能发现过期
+layered-memory-backup health --dir backups --password-file /secure/backup.key \
+  --max-age-hours 30 --require-drill --alert-dir alerts
+```
+
+`health` 会逐份验证归档，发现异常输出 JSON 并返回 1。可通过 `--min-copies`、`--min-free-mib` 和 `--require-study` 增加要求。用 `drill --dir backups --password-file /secure/backup.key` 强制重做最新归档的恢复演练，包含双库读写和回滚验证。告警默认写到标准错误，示例同时保存本地事件。外部投递仅在指定 `--alert-webhook-file` 时开启。详见[监控与演练指南](docs/OPERATIONS.md#健康检查恢复演练与失败告警)。
+
+### 持续监控与恢复通知
+
+```bash
+layered-memory-backup monitor --dir backups --state-dir monitor-state \
+  --password-file /secure/backup.key --alert-dir notices --require-drill --watch
+layered-memory-backup monitor-status --state-dir monitor-state
+```
+
+第一条命令在前台每小时检查一次，第二条可在另一终端查看上次结果和待投递通知。用定时任务时省略 `--watch`。默认连续两次异常才告警，持续故障每 24 小时提醒一次，连续两次正常后通知恢复。各通道独立重试，跨进程保留状态。请使用独立的私有状态目录。详见[持续监控与恢复通知](docs/OPERATIONS.md#持续监控与恢复通知)。
+
+建议用独立任务检查巡检是否按时运行。以下命令在上次巡检已超过 90 分钟或最老的待发通知已超过 120 分钟时返回 1。加 `--fail-on-error` 可让故障或任何积压也返回 1，加 `--format prometheus` 可导出指标。
+
+```bash
+layered-memory-backup monitor-status --state-dir monitor-state \
+  --max-check-age-minutes 90 --max-pending-age-minutes 120 --lock-wait-seconds 10
+layered-memory-backup monitor-retry --dir backups --state-dir monitor-state \
+  --alert-dir notices --require-drill
+```
+
+第二条命令只预览积压。核对目标后加 `--execute` 即可按原顺序补发，无需备份口令。详见[超时检查与补发](docs/OPERATIONS.md#超时检查与补发)。
 
 ### 批量导入与预演
 

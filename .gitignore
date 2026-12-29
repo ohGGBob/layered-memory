@@ -36,7 +36,19 @@ coverage-report/html/
 *.sqlite
 *.sqlite3
 *.lmb
+*.restore-plan.json
 .lm-create-*/
+.lm-auto-*/
+.lm-auto.lock
+.lm-auto.json
+.lm-drill.json
+.lm-monitor.lock
+.lm-monitor.json
+.lm-alert-*/
+lm-alert-*.json
+*.webhook
+.lm-index-*/
+.lm-retire-*/
 .lm-restore-*/
 .lm-snap-*/
 snapshots/
@@ -50,6 +62,18 @@ snapshots/
 id_rsa*
 credentials.json
 secrets/
+
+# Android companion build outputs / local debug signing
+android/out/
+android/*.keystore
+android/*.apk
+android-standalone/.gradle/
+android-standalone/app/build/
+android-standalone/build/
+android-standalone/local.properties
+android-standalone/out/
+*.apk
+*.keystore
 
 # Editor / OS
 .DS_Store

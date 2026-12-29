@@ -12,6 +12,8 @@ Security boundary (per SECURITY.md):
   ``current_now``) and all ``POST`` endpoints require the startup-generated
   ``X-LM-Operator-Token`` (non-ASCII-safe constant-time comparison) plus
   same-origin ``Origin`` and single ``Sec-Fetch-Site`` validation.
+- Embedded hosts can set ``require_ui_token=True`` to protect the HTML
+  bootstrap as well. Desktop browsers can fetch the HTML directly by default.
 - ``POST`` requests enforce strict numeric ``Content-Length``, reject
   ``Transfer-Encoding``, cap body size at ``max_body_bytes`` (default 2 MiB, 413),
   and enforce a per-connection socket read timeout (default 10s, 408).
@@ -22,6 +24,11 @@ Security boundary (per SECURITY.md):
   watches, and Markdown export APIs. Dynamic content is rendered without
   ``innerHTML``. ``GET /api/workbench/capabilities`` is authenticated,
   read-only, and never opens the database.
+- The served workbench HTML includes
+  ``<meta name="viewport" content="width=device-width, initial-scale=1">``
+  and phone-width tab scrolling so Android WebView / companion clients can
+  render the console at 360–412dp. Loopback Host checks also accept the
+  emulator alias ``10.0.2.2``.
 """
 
 # SPDX-License-Identifier: MIT
@@ -100,6 +107,8 @@ from layered_memory.snapshots import (
 
 
 LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
+# Android emulator alias for the host loopback; not a bind address.
+ANDROID_EMULATOR_HOSTS = frozenset({"10.0.2.2"})
 _WEB_MUTATING_ACTIONS = {
     "/api/record": "record",
     "/api/confirm": "confirm",
@@ -184,6 +193,7 @@ def resolve_allowed_hosts(
 ) -> frozenset[str]:
     """Build the Host-header allowlist without ever disabling validation for wildcard binds."""
     hosts = set(LOOPBACK_HOSTS)
+    hosts.update(ANDROID_EMULATOR_HOSTS)
     norm_bind = _normalize_host_label(bind_host)
     if norm_bind and norm_bind not in ("0.0.0.0", "::"):
         hosts.add(norm_bind)
@@ -259,10 +269,10 @@ def _parse_details(items: Any) -> tuple[Detail, ...]:
         key = str(raw["key"])
         value = str(raw["value"])
         label = str(raw.get("label") or key)
-        depth = int(raw.get("depth", 1))
+        depth = _require_int(raw.get("depth", 1), "depth")
         perm = str(raw["permission"]) if raw.get("permission") not in (None, "") else None
         exp_raw = raw.get("expires_at") if "expires_at" in raw else raw.get("expires")
-        expires_at = float(exp_raw) if exp_raw not in (None, "") else None
+        expires_at = _opt_float(exp_raw)
         out.append(Detail(key=key, label=label, value=value, depth=depth, permission=perm, expires_at=expires_at))
     return tuple(out)
 
@@ -276,6 +286,30 @@ def _opt_float(val: Any) -> float | None:
     if not math.isfinite(num):
         raise ValueError("numeric parameter must be finite")
     return num
+
+
+def _require_float(val: Any, name: str) -> float:
+    if isinstance(val, bool):
+        raise ValueError(f"{name} must be a finite number, not a boolean")
+    if not isinstance(val, (int, float, str)):
+        raise TypeError(f"{name} must be a finite number")
+    num = float(val)
+    if not math.isfinite(num):
+        raise ValueError(f"{name} must be a finite number")
+    return num
+
+
+def _require_int(val: Any, name: str) -> int:
+    if isinstance(val, bool):
+        raise ValueError(f"{name} must be an integer, not a boolean")
+    if isinstance(val, int):
+        return val
+    if isinstance(val, str):
+        raw = val.strip()
+        if not raw:
+            raise ValueError(f"{name} must be an integer")
+        return int(raw)
+    raise TypeError(f"{name} must be an integer")
 
 
 def _opt_str(val: Any) -> str | None:
@@ -331,6 +365,7 @@ class MemoryWebApp:
         default_project: str | None = "p-default",
         allowed_permissions: frozenset[str] | None = None,
         operator_token: str | None = None,
+        require_ui_token: bool = False,
         initial_now: float = float(100 * DAY),
         allow_reset: bool = False,
         allowed_hosts: frozenset[str] | None = None,
@@ -349,19 +384,22 @@ class MemoryWebApp:
         )
         Access(self.owner, self.default_session, self.default_project, self.allowed_permissions)
         self.operator_token = operator_token or secrets.token_urlsafe(24)
-        self.current_now = float(initial_now)
+        self.require_ui_token = require_ui_token
+        self.current_now = _require_float(initial_now, "initial_now")
         self.allow_reset = allow_reset
         self.allowed_hosts = (
             frozenset(_normalize_host_label(h) for h in allowed_hosts)
             if allowed_hosts is not None
-            else LOOPBACK_HOSTS
+            else (LOOPBACK_HOSTS | ANDROID_EMULATOR_HOSTS)
         )
-        if max_body_bytes < 1:
+        max_bytes = _require_int(max_body_bytes, "max_body_bytes")
+        if max_bytes < 1:
             raise ValueError("max_body_bytes must be >= 1")
-        self.max_body_bytes = int(max_body_bytes)
-        if request_timeout_sec <= 0:
+        self.max_body_bytes = max_bytes
+        timeout_sec = _require_float(request_timeout_sec, "request_timeout_sec")
+        if timeout_sec <= 0:
             raise ValueError("request_timeout_sec must be > 0")
-        self.request_timeout_sec = float(request_timeout_sec)
+        self.request_timeout_sec = timeout_sec
         self._lock = threading.RLock()
         self.read_only = bool(read_only)
         self.service = MemoryService(self.db_path, read_only=self.read_only)
@@ -422,6 +460,12 @@ class MemoryWebApp:
 
     def render_index_html(self) -> str:
         ui_path = Path(__file__).with_name("web_ui.html")
+        template = ui_path.read_text(encoding="utf-8")
+        safe_json = json.dumps(self.bootstrap_payload(), ensure_ascii=False).replace("</", "<\\/")
+        return template.replace("__LM_BOOTSTRAP_JSON__", safe_json)
+
+    def render_mobile_html(self) -> str:
+        ui_path = Path(__file__).with_name("web_mobile.html")
         template = ui_path.read_text(encoding="utf-8")
         safe_json = json.dumps(self.bootstrap_payload(), ensure_ascii=False).replace("</", "<\\/")
         return template.replace("__LM_BOOTSTRAP_JSON__", safe_json)
@@ -616,6 +660,8 @@ class MemoryWebApp:
                 return {"ok": True, "now": now_val, "day_index": round(now_val / DAY, 2)}
 
             if path == "/api/reset-demo":
+                if self.read_only:
+                    raise PermissionError("server is read-only")
                 if not self.allow_reset:
                     raise PermissionError("Database reset is disabled unless started with --allow-reset or --ephemeral")
                 for suffix in ("", "-wal", "-shm", "-journal"):
@@ -633,6 +679,8 @@ class MemoryWebApp:
             if path == "/api/scenarios/run":
                 scenario_id = str(payload.get("scenario") or "all")
                 target = str(payload.get("target") or "isolated")
+                if self.read_only and target == "live":
+                    raise PermissionError("server is read-only")
                 return self.run_scenarios(scenario_id, target=target)
 
             access, dropped = self.resolve_access(payload)
@@ -697,6 +745,8 @@ class MemoryWebApp:
                 return self._dispatch_federation_pack(payload)
 
             if path == "/api/decay":
+                if self.read_only and payload.get("dry_run", False) is False:
+                    raise PermissionError("server is read-only")
                 at = _opt_float(payload.get("now"))
                 decay = _decay_request(
                     self.service, access, payload,
@@ -724,6 +774,8 @@ class MemoryWebApp:
             now_val = self._resolve_now(payload)
 
             if path == "/api/record":
+                if self.read_only:
+                    raise PermissionError("server is read-only")
                 with self.service.atomic() as tx:
                     point_id = tx.record_point(
                         access,
@@ -752,11 +804,12 @@ class MemoryWebApp:
                             observed_at=_opt_float(payload.get("observed_at")),
                             details=details,
                         )
+                        adm_score = _opt_float(payload.get("admission_score"))
                         adm = tx.consolidate(
                             access,
                             point_id,
                             draft,
-                            admission_score=float(payload.get("admission_score", 1.0)),
+                            admission_score=1.0 if adm_score is None else adm_score,
                             now=now_val,
                         )
                         result["admission"] = {
@@ -772,7 +825,7 @@ class MemoryWebApp:
                 res = self.service.search(
                     access,
                     str(payload.get("query") or ""),
-                    limit=int(payload.get("limit", 10)),
+                    limit=_require_int(payload.get("limit", 10), "limit"),
                     now=now_val,
                 )
                 return {
@@ -788,8 +841,8 @@ class MemoryWebApp:
 
             if path == "/api/catalog":
                 mid = str(payload["memory_id"])
-                ver = int(payload["version"])
-                max_depth = int(payload.get("max_depth", 10))
+                ver = _require_int(payload["version"], "version")
+                max_depth = _require_int(payload.get("max_depth", 10), "max_depth")
                 q_str = str(payload.get("query") or "")
                 cat_res = self.service.field_catalog(
                     access, q_str, mid, ver, max_depth=max_depth, now=now_val
@@ -833,17 +886,19 @@ class MemoryWebApp:
 
             if path == "/api/read-permanent":
                 mid = str(payload["memory_id"])
-                ver = int(payload["version"])
+                ver = _require_int(payload["version"], "version")
                 keys = [str(k) for k in (payload.get("keys") or [])]
-                p_depth = int(payload.get("max_depth", 10))
+                p_depth = _require_int(payload.get("max_depth", 10), "max_depth")
                 values = self.service.read_permanent_details(
                     access, mid, ver, keys, max_depth=p_depth, now=now_val
                 )
                 return {"ok": True, "values": values}
 
             if path == "/api/confirm":
+                if self.read_only:
+                    raise PermissionError("server is read-only")
                 mid = str(payload["memory_id"])
-                ver = int(payload["version"])
+                ver = _require_int(payload["version"], "version")
                 keys_raw = payload.get("keys")
                 field_keys = tuple(str(k) for k in keys_raw) if keys_raw else ()
                 include_summary = bool(payload.get("include_summary", True))
@@ -858,22 +913,26 @@ class MemoryWebApp:
                 return {"ok": True, "confirmed": new_ver is not None, "version": new_ver}
 
             if path == "/api/append-details":
+                if self.read_only:
+                    raise PermissionError("server is read-only")
                 mid = str(payload["memory_id"])
-                ver = int(payload["version"])
+                ver = _require_int(payload["version"], "version")
                 details = _parse_details(payload.get("details"))
                 new_ver = self.service.append_details(access, mid, ver, details, now=now_val)
                 return {"ok": True, "updated": new_ver is not None, "version": new_ver}
 
             if path == "/api/classify-details":
                 mid = str(payload["memory_id"])
-                ver = int(payload["version"])
+                ver = _require_int(payload["version"], "version")
                 details = _parse_details(payload.get("details"))
                 cls_res = self.service.classify_details(access, mid, ver, details, now=now_val)
                 return {"ok": True, "classification": cls_res}
 
             if path == "/api/correct-detail":
+                if self.read_only:
+                    raise PermissionError("server is read-only")
                 mid = str(payload["memory_id"])
-                ver = int(payload["version"])
+                ver = _require_int(payload["version"], "version")
                 new_ver = self.service.correct_detail(
                     access,
                     mid,
@@ -885,8 +944,10 @@ class MemoryWebApp:
                 return {"ok": True, "updated": new_ver is not None, "version": new_ver}
 
             if path == "/api/correct-summary":
+                if self.read_only:
+                    raise PermissionError("server is read-only")
                 mid = str(payload["memory_id"])
-                ver = int(payload["version"])
+                ver = _require_int(payload["version"], "version")
                 obs = _opt_float(payload.get("observed_at"))
                 new_ver = self.service.correct_summary(
                     access,
@@ -904,41 +965,50 @@ class MemoryWebApp:
                 }
 
             if path == "/api/attest":
+                if self.read_only:
+                    raise PermissionError("server is read-only")
                 mid = str(payload["memory_id"])
-                ver = int(payload["version"])
+                ver = _require_int(payload["version"], "version")
                 ev_key = str(payload.get("evidence_key") or payload.get("evidence") or "evidence")
+                obs_at = _opt_float(payload.get("observed_at"))
                 ok = self.service.attest(
                     access,
                     mid,
                     ver,
                     evidence_key=ev_key,
-                    observed_at=float(payload.get("observed_at", now_val)),
+                    observed_at=now_val if obs_at is None else obs_at,
                     now=now_val,
                 )
                 return {"ok": True, "attested": ok}
 
             if path == "/api/adopt":
+                if self.read_only:
+                    raise PermissionError("server is read-only")
                 mid = str(payload["memory_id"])
-                ver = int(payload["version"])
+                ver = _require_int(payload["version"], "version")
                 ok = self.service.record_adoption(
-                    access, mid, ver, int(payload["point_id"]), now=now_val
+                    access, mid, ver, _require_int(payload["point_id"], "point_id"), now=now_val
                 )
                 return {"ok": True, "adopted": ok}
 
             if path == "/api/forget":
+                if self.read_only:
+                    raise PermissionError("server is read-only")
                 mid = str(payload["memory_id"])
                 erase = bool(payload.get("erase_text", False))
                 ok = self.service.forget_memory(access, mid, now=now_val, erase_text=erase)
                 return {"ok": True, "forgotten": ok, "erase_text": erase}
 
             if path == "/api/erase-point":
-                ok = self.service.erase_point_text(access, int(payload["point_id"]), now=now_val)
+                if self.read_only:
+                    raise PermissionError("server is read-only")
+                ok = self.service.erase_point_text(access, _require_int(payload["point_id"], "point_id"), now=now_val)
                 return {"ok": True, "erased": ok}
 
             if path == "/api/audit":
                 mid_opt = _opt_str(payload.get("memory_id"))
                 pid_raw = payload.get("point_id")
-                pid_opt = int(pid_raw) if pid_raw not in (None, "") else None
+                pid_opt = _require_int(pid_raw, "point_id") if pid_raw not in (None, "") else None
                 if mid_opt is None and pid_opt is None:
                     raise ValueError("audit requires memory_id or point_id")
                 db = _audit_connect(self.db_path)
@@ -977,6 +1047,8 @@ class MemoryWebApp:
                         raise ValueError(f"{key} must be a boolean")
                 atomic = payload.get("atomic", False)
                 dry_run = payload.get("dry_run", False)
+                if self.read_only and dry_run is False:
+                    raise PermissionError("server is read-only")
                 results = import_jsonl(
                     self.service, access, io.StringIO(jsonl_src), now=now_val,
                     stop_on_error=not payload.get("continue_on_error", False),
@@ -985,6 +1057,8 @@ class MemoryWebApp:
                 return {"ok": True, **import_report(results, atomic=atomic, dry_run=dry_run)}
 
             if path == "/api/graph/link":
+                if self.read_only:
+                    raise PermissionError("server is read-only")
                 result = self.graph.link(
                     access,
                     str(payload["src_id"]),
@@ -997,6 +1071,8 @@ class MemoryWebApp:
                 return {"ok": True, "dropped_permissions": dropped, **result}
 
             if path == "/api/graph/unlink":
+                if self.read_only:
+                    raise PermissionError("server is read-only")
                 relation = payload.get("relation")
                 result = self.graph.unlink(
                     access,
@@ -1154,6 +1230,8 @@ class MemoryWebApp:
                 if scope is not None and not isinstance(scope, str):
                     raise ValueError("scope must be a string")
                 if dry_run is False:
+                    if self.read_only:
+                        raise PermissionError("server is read-only")
                     if "memory:write" not in access.permissions:
                         raise PermissionError("memory:write is required")
                     if "conversation:write" not in access.permissions:
@@ -1198,6 +1276,8 @@ class MemoryWebApp:
                 if "dry_run" in payload and not isinstance(payload["dry_run"], bool):
                     raise ValueError("dry_run must be a boolean")
                 dry_run = payload.get("dry_run", True)
+                if self.read_only and dry_run is False:
+                    raise PermissionError("server is read-only")
                 scope = payload.get("scope")
                 if scope is not None and not isinstance(scope, str):
                     raise ValueError("scope must be a string")
@@ -1353,11 +1433,12 @@ class MemoryWebApp:
                     if key in payload and not isinstance(payload[key], bool):
                         raise ValueError(f"{key} must be a boolean")
                 dry_run = payload.get("dry_run", True)
+                if self.read_only and dry_run is False:
+                    raise PermissionError("server is read-only")
                 link_supersedes = payload.get("link_supersedes", True)
                 forget_duplicates = payload.get("forget_duplicates", False)
                 threshold = payload.get("threshold", payload.get("similarity_threshold", 0.75))
-                if isinstance(threshold, bool):
-                    raise ValueError("threshold must be a finite number")
+                threshold_val = _require_float(threshold, "threshold")
                 limit_raw = payload.get("limit", 50)
                 if isinstance(limit_raw, bool) or not isinstance(limit_raw, int):
                     raise ValueError("limit must be an integer")
@@ -1368,7 +1449,7 @@ class MemoryWebApp:
                     dry_run=bool(dry_run),
                     link_supersedes=bool(link_supersedes),
                     forget_duplicates=bool(forget_duplicates),
-                    similarity_threshold=float(threshold),
+                    similarity_threshold=threshold_val,
                     now=at,
                     limit=int(limit_raw),
                     surface="web",
@@ -1450,6 +1531,8 @@ class MemoryWebApp:
 
     def create_snapshot_bundle(self, payload: dict[str, Any]) -> dict[str, Any]:
         with self._lock:
+            if self.read_only:
+                raise PermissionError("server is read-only")
             blocked = sorted(
                 key for key in payload if key in {"owner", "permissions", "db", "access", "path", "out"}
             )
@@ -1599,6 +1682,8 @@ class MemoryWebApp:
         *,
         outcome: str,
     ) -> None:
+        if self.read_only:
+            return
         action = _WEB_MUTATING_ACTIONS.get(path)
         if action is None:
             return
@@ -1656,6 +1741,40 @@ class MemoryWebApp:
             detail=detail,
             now=self.current_now,
         )
+
+    def dispatch_search_get(self, query: dict[str, list[str]]) -> dict[str, Any]:
+        """Authenticated read-only L1/L2 search for native clients. Query clocks never mutate current_now."""
+        with self._lock:
+            extra = sorted(
+                key for key in query if key not in {"query", "q", "limit", "session", "project", "now"}
+            )
+            if extra:
+                raise ValueError(
+                    "search does not accept client-supplied owner, permissions, or unknown parameters"
+                )
+            sess = query.get("session", [None])[0]
+            proj = query.get("project", ["__default__"])[0]
+            now_q = query.get("now", [None])[0]
+            now_val = float(now_q) if now_q not in (None, "") else None
+            if now_val is not None and not math.isfinite(now_val):
+                raise ValueError("query parameter 'now' must be a finite number")
+            payload: dict[str, Any] = {}
+            if sess:
+                payload["session"] = sess
+            if proj != "__default__":
+                payload["project"] = None if proj in (None, "") else proj
+            access, dropped = self.resolve_access(payload)
+            query_text = (query.get("query") or query.get("q") or [""])[0]
+            limit = _require_int((query.get("limit") or ["10"])[0], "limit")
+            at = self.current_now if now_val is None else now_val
+            res = self.service.search(access, str(query_text or ""), limit=limit, now=at)
+            return {
+                "ok": True,
+                "dropped_permissions": dropped,
+                "hits": [_hit_to_dict(h) for h in res.hits],
+                "point_ids": list(res.point_ids),
+                "constraints": [_hit_to_dict(c) for c in res.constraints],
+            }
 
     def dispatch_graph_get(self, path: str, query: dict[str, list[str]]) -> dict[str, Any]:
         """Authenticated read-only graph queries. Query clocks never mutate current_now."""
@@ -2878,7 +2997,11 @@ def make_handler(app: MemoryWebApp) -> type[BaseHTTPRequestHandler]:
                 raw_origin = origins[0].strip()
                 if raw_origin.lower() == "null":
                     return "Disallowed null Origin"
-                parsed = urlparse(raw_origin)
+                try:
+                    parsed = urlparse(raw_origin)
+                    origin_port = 80 if parsed.port is None else parsed.port
+                except ValueError:
+                    return "Malformed or disallowed Origin header"
                 if (
                     parsed.scheme != "http"
                     or parsed.hostname is None
@@ -2890,10 +3013,29 @@ def make_handler(app: MemoryWebApp) -> type[BaseHTTPRequestHandler]:
                 ):
                     return "Malformed or disallowed Origin header"
                 origin_host = parsed.hostname.lower()
-                origin_port = 80 if parsed.port is None else parsed.port
                 if origin_host not in app.allowed_hosts or origin_port != self._server_port():
                     return f"Disallowed Origin: {raw_origin}"
             return None
+
+        def _has_operator_token(self) -> bool:
+            tokens = self.headers.get_all("X-LM-Operator-Token") or []
+            return len(tokens) == 1 and _verify_operator_token(tokens[0], app.operator_token)
+
+        def _authorize_workbench(self, *, bootstrap: bool = False) -> bool:
+            origin_err = self._check_origin_and_fetch_site()
+            if origin_err is not None:
+                self._send_json(HTTPStatus.FORBIDDEN, {"ok": False, "error": origin_err, "type": "OriginError"})
+                return False
+            if not self._has_operator_token():
+                # Preserve the bootstrap 401 and existing API 403 contracts.
+                status = HTTPStatus.UNAUTHORIZED if bootstrap else HTTPStatus.FORBIDDEN
+                error_type = "Unauthorized" if bootstrap else "CSRFError"
+                self._send_json(
+                    status,
+                    {"ok": False, "error": "Missing or invalid X-LM-Operator-Token", "type": error_type},
+                )
+                return False
+            return True
 
         def _drain_small_unread_body(self) -> None:
             """Drain small unread POST bodies (<=4 KiB) before early rejection to prevent Winsock RST."""
@@ -3001,22 +3143,18 @@ def make_handler(app: MemoryWebApp) -> type[BaseHTTPRequestHandler]:
                 return
 
             parsed = urlparse(self.path)
-            if parsed.path in ("/", "/index.html"):
-                self._send_html(HTTPStatus.OK, app.render_index_html())
+            if parsed.path in ("/", "/index.html", "/mobile", "/mobile.html"):
+                # Both pages embed the operator token. Check every alias before rendering.
+                if app.require_ui_token and not self._authorize_workbench(bootstrap=True):
+                    return
+                render = app.render_mobile_html if parsed.path in ("/mobile", "/mobile.html") else app.render_index_html
+                self._send_html(HTTPStatus.OK, render())
                 return
             if parsed.path == "/api/health":
                 self._send_json(HTTPStatus.OK, {"ok": True, "version": __version__})
                 return
             if parsed.path == "/api/workbench/capabilities":
-                origin_err = self._check_origin_and_fetch_site()
-                if origin_err is not None:
-                    self._send_json(HTTPStatus.FORBIDDEN, {"ok": False, "error": origin_err, "type": "OriginError"})
-                    return
-                if not _verify_operator_token(self.headers.get("X-LM-Operator-Token"), app.operator_token):
-                    self._send_json(
-                        HTTPStatus.UNAUTHORIZED,
-                        {"ok": False, "error": "Missing or invalid X-LM-Operator-Token", "type": "Unauthorized"},
-                    )
+                if not self._authorize_workbench(bootstrap=True):
                     return
                 qs = parse_qs(parsed.query)
                 extra = sorted(qs)
@@ -3039,15 +3177,7 @@ def make_handler(app: MemoryWebApp) -> type[BaseHTTPRequestHandler]:
                 )
                 return
             if parsed.path == "/api/health/doctor":
-                origin_err = self._check_origin_and_fetch_site()
-                if origin_err is not None:
-                    self._send_json(HTTPStatus.FORBIDDEN, {"ok": False, "error": origin_err, "type": "OriginError"})
-                    return
-                if not _verify_operator_token(self.headers.get("X-LM-Operator-Token"), app.operator_token):
-                    self._send_json(
-                        HTTPStatus.FORBIDDEN,
-                        {"ok": False, "error": "Missing or invalid X-LM-Operator-Token", "type": "CSRFError"},
-                    )
+                if not self._authorize_workbench():
                     return
                 qs = parse_qs(parsed.query)
                 deep_raw = qs.get("deep", ["0"])[0]
@@ -3080,15 +3210,7 @@ def make_handler(app: MemoryWebApp) -> type[BaseHTTPRequestHandler]:
                 self._send_json(status, {"ok": report.get("status") != "error", "report": report})
                 return
             if parsed.path == "/api/state":
-                origin_err = self._check_origin_and_fetch_site()
-                if origin_err is not None:
-                    self._send_json(HTTPStatus.FORBIDDEN, {"ok": False, "error": origin_err, "type": "OriginError"})
-                    return
-                if not _verify_operator_token(self.headers.get("X-LM-Operator-Token"), app.operator_token):
-                    self._send_json(
-                        HTTPStatus.FORBIDDEN,
-                        {"ok": False, "error": "Missing or invalid X-LM-Operator-Token", "type": "CSRFError"},
-                    )
+                if not self._authorize_workbench():
                     return
                 qs = parse_qs(parsed.query)
                 sess = qs.get("session", [None])[0]
@@ -3106,15 +3228,7 @@ def make_handler(app: MemoryWebApp) -> type[BaseHTTPRequestHandler]:
                     )
                 return
             if parsed.path in {"/api/audit/events", "/api/audit/verify", "/api/audit/export"}:
-                origin_err = self._check_origin_and_fetch_site()
-                if origin_err is not None:
-                    self._send_json(HTTPStatus.FORBIDDEN, {"ok": False, "error": origin_err, "type": "OriginError"})
-                    return
-                if not _verify_operator_token(self.headers.get("X-LM-Operator-Token"), app.operator_token):
-                    self._send_json(
-                        HTTPStatus.FORBIDDEN,
-                        {"ok": False, "error": "Missing or invalid X-LM-Operator-Token", "type": "CSRFError"},
-                    )
+                if not self._authorize_workbench():
                     return
                 qs = parse_qs(parsed.query)
                 try:
@@ -3130,15 +3244,7 @@ def make_handler(app: MemoryWebApp) -> type[BaseHTTPRequestHandler]:
                     )
                 return
             if parsed.path == "/api/snapshots":
-                origin_err = self._check_origin_and_fetch_site()
-                if origin_err is not None:
-                    self._send_json(HTTPStatus.FORBIDDEN, {"ok": False, "error": origin_err, "type": "OriginError"})
-                    return
-                if not _verify_operator_token(self.headers.get("X-LM-Operator-Token"), app.operator_token):
-                    self._send_json(
-                        HTTPStatus.FORBIDDEN,
-                        {"ok": False, "error": "Missing or invalid X-LM-Operator-Token", "type": "CSRFError"},
-                    )
+                if not self._authorize_workbench():
                     return
                 qs = parse_qs(parsed.query)
                 extra = sorted(qs)
@@ -3161,15 +3267,7 @@ def make_handler(app: MemoryWebApp) -> type[BaseHTTPRequestHandler]:
                     )
                 return
             if parsed.path in {"/api/recall/explain", "/api/recall/why-not"}:
-                origin_err = self._check_origin_and_fetch_site()
-                if origin_err is not None:
-                    self._send_json(HTTPStatus.FORBIDDEN, {"ok": False, "error": origin_err, "type": "OriginError"})
-                    return
-                if not _verify_operator_token(self.headers.get("X-LM-Operator-Token"), app.operator_token):
-                    self._send_json(
-                        HTTPStatus.FORBIDDEN,
-                        {"ok": False, "error": "Missing or invalid X-LM-Operator-Token", "type": "CSRFError"},
-                    )
+                if not self._authorize_workbench():
                     return
                 qs = parse_qs(parsed.query)
                 try:
@@ -3212,15 +3310,7 @@ def make_handler(app: MemoryWebApp) -> type[BaseHTTPRequestHandler]:
                     )
                 return
             if parsed.path == "/api/staging/proposals":
-                origin_err = self._check_origin_and_fetch_site()
-                if origin_err is not None:
-                    self._send_json(HTTPStatus.FORBIDDEN, {"ok": False, "error": origin_err, "type": "OriginError"})
-                    return
-                if not _verify_operator_token(self.headers.get("X-LM-Operator-Token"), app.operator_token):
-                    self._send_json(
-                        HTTPStatus.FORBIDDEN,
-                        {"ok": False, "error": "Missing or invalid X-LM-Operator-Token", "type": "CSRFError"},
-                    )
+                if not self._authorize_workbench():
                     return
                 qs = parse_qs(parsed.query)
                 try:
@@ -3236,15 +3326,7 @@ def make_handler(app: MemoryWebApp) -> type[BaseHTTPRequestHandler]:
                     )
                 return
             if parsed.path in {"/api/watches", "/api/watches/evaluate"}:
-                origin_err = self._check_origin_and_fetch_site()
-                if origin_err is not None:
-                    self._send_json(HTTPStatus.FORBIDDEN, {"ok": False, "error": origin_err, "type": "OriginError"})
-                    return
-                if not _verify_operator_token(self.headers.get("X-LM-Operator-Token"), app.operator_token):
-                    self._send_json(
-                        HTTPStatus.FORBIDDEN,
-                        {"ok": False, "error": "Missing or invalid X-LM-Operator-Token", "type": "CSRFError"},
-                    )
+                if not self._authorize_workbench():
                     return
                 qs = parse_qs(parsed.query)
                 try:
@@ -3263,15 +3345,7 @@ def make_handler(app: MemoryWebApp) -> type[BaseHTTPRequestHandler]:
                     )
                 return
             if parsed.path in {"/api/federation/sources", "/api/federation/recall"}:
-                origin_err = self._check_origin_and_fetch_site()
-                if origin_err is not None:
-                    self._send_json(HTTPStatus.FORBIDDEN, {"ok": False, "error": origin_err, "type": "OriginError"})
-                    return
-                if not _verify_operator_token(self.headers.get("X-LM-Operator-Token"), app.operator_token):
-                    self._send_json(
-                        HTTPStatus.FORBIDDEN,
-                        {"ok": False, "error": "Missing or invalid X-LM-Operator-Token", "type": "CSRFError"},
-                    )
+                if not self._authorize_workbench():
                     return
                 qs = parse_qs(parsed.query)
                 try:
@@ -3290,15 +3364,7 @@ def make_handler(app: MemoryWebApp) -> type[BaseHTTPRequestHandler]:
                     )
                 return
             if parsed.path == "/api/timeline":
-                origin_err = self._check_origin_and_fetch_site()
-                if origin_err is not None:
-                    self._send_json(HTTPStatus.FORBIDDEN, {"ok": False, "error": origin_err, "type": "OriginError"})
-                    return
-                if not _verify_operator_token(self.headers.get("X-LM-Operator-Token"), app.operator_token):
-                    self._send_json(
-                        HTTPStatus.FORBIDDEN,
-                        {"ok": False, "error": "Missing or invalid X-LM-Operator-Token", "type": "CSRFError"},
-                    )
+                if not self._authorize_workbench():
                     return
                 qs = parse_qs(parsed.query)
                 try:
@@ -3314,15 +3380,7 @@ def make_handler(app: MemoryWebApp) -> type[BaseHTTPRequestHandler]:
                     )
                 return
             if parsed.path == "/api/digest":
-                origin_err = self._check_origin_and_fetch_site()
-                if origin_err is not None:
-                    self._send_json(HTTPStatus.FORBIDDEN, {"ok": False, "error": origin_err, "type": "OriginError"})
-                    return
-                if not _verify_operator_token(self.headers.get("X-LM-Operator-Token"), app.operator_token):
-                    self._send_json(
-                        HTTPStatus.FORBIDDEN,
-                        {"ok": False, "error": "Missing or invalid X-LM-Operator-Token", "type": "CSRFError"},
-                    )
+                if not self._authorize_workbench():
                     return
                 qs = parse_qs(parsed.query)
                 try:
@@ -3345,15 +3403,7 @@ def make_handler(app: MemoryWebApp) -> type[BaseHTTPRequestHandler]:
                     self._send_markdown(HTTPStatus.OK, exported)
                 return
             if parsed.path == "/api/export/markdown":
-                origin_err = self._check_origin_and_fetch_site()
-                if origin_err is not None:
-                    self._send_json(HTTPStatus.FORBIDDEN, {"ok": False, "error": origin_err, "type": "OriginError"})
-                    return
-                if not _verify_operator_token(self.headers.get("X-LM-Operator-Token"), app.operator_token):
-                    self._send_json(
-                        HTTPStatus.FORBIDDEN,
-                        {"ok": False, "error": "Missing or invalid X-LM-Operator-Token", "type": "CSRFError"},
-                    )
+                if not self._authorize_workbench():
                     return
                 qs = parse_qs(parsed.query)
                 try:
@@ -3376,15 +3426,7 @@ def make_handler(app: MemoryWebApp) -> type[BaseHTTPRequestHandler]:
                     self._send_markdown(HTTPStatus.OK, exported.markdown)
                 return
             if parsed.path == "/api/consolidate/plan":
-                origin_err = self._check_origin_and_fetch_site()
-                if origin_err is not None:
-                    self._send_json(HTTPStatus.FORBIDDEN, {"ok": False, "error": origin_err, "type": "OriginError"})
-                    return
-                if not _verify_operator_token(self.headers.get("X-LM-Operator-Token"), app.operator_token):
-                    self._send_json(
-                        HTTPStatus.FORBIDDEN,
-                        {"ok": False, "error": "Missing or invalid X-LM-Operator-Token", "type": "CSRFError"},
-                    )
+                if not self._authorize_workbench():
                     return
                 qs = parse_qs(parsed.query)
                 try:
@@ -3400,19 +3442,27 @@ def make_handler(app: MemoryWebApp) -> type[BaseHTTPRequestHandler]:
                     )
                 return
             if parsed.path in {"/api/graph/neighbors", "/api/graph/recall"}:
-                origin_err = self._check_origin_and_fetch_site()
-                if origin_err is not None:
-                    self._send_json(HTTPStatus.FORBIDDEN, {"ok": False, "error": origin_err, "type": "OriginError"})
-                    return
-                if not _verify_operator_token(self.headers.get("X-LM-Operator-Token"), app.operator_token):
-                    self._send_json(
-                        HTTPStatus.FORBIDDEN,
-                        {"ok": False, "error": "Missing or invalid X-LM-Operator-Token", "type": "CSRFError"},
-                    )
+                if not self._authorize_workbench():
                     return
                 qs = parse_qs(parsed.query)
                 try:
                     self._send_json(HTTPStatus.OK, app.dispatch_graph_get(parsed.path, qs))
+                except PermissionError as exc:
+                    self._send_json(HTTPStatus.FORBIDDEN, {"ok": False, "error": str(exc), "type": "PermissionError"})
+                except LookupError as exc:
+                    self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": str(exc), "type": "LookupError"})
+                except Exception as exc:
+                    self._send_json(
+                        HTTPStatus.BAD_REQUEST,
+                        {"ok": False, "error": str(exc), "type": type(exc).__name__},
+                    )
+                return
+            if parsed.path == "/api/search":
+                if not self._authorize_workbench():
+                    return
+                qs = parse_qs(parsed.query)
+                try:
+                    self._send_json(HTTPStatus.OK, app.dispatch_search_get(qs))
                 except PermissionError as exc:
                     self._send_json(HTTPStatus.FORBIDDEN, {"ok": False, "error": str(exc), "type": "PermissionError"})
                 except LookupError as exc:
@@ -3438,7 +3488,7 @@ def make_handler(app: MemoryWebApp) -> type[BaseHTTPRequestHandler]:
                 self._send_json(HTTPStatus.FORBIDDEN, {"ok": False, "error": origin_err, "type": "OriginError"}, close_conn=True)
                 return
 
-            if not _verify_operator_token(self.headers.get("X-LM-Operator-Token"), app.operator_token):
+            if not self._has_operator_token():
                 self._drain_small_unread_body()
                 self._send_json(
                     HTTPStatus.FORBIDDEN,
@@ -3481,15 +3531,7 @@ def make_handler(app: MemoryWebApp) -> type[BaseHTTPRequestHandler]:
             if host_err is not None:
                 self._send_json(HTTPStatus.FORBIDDEN, {"ok": False, "error": host_err, "type": "HostError"})
                 return
-            origin_err = self._check_origin_and_fetch_site()
-            if origin_err is not None:
-                self._send_json(HTTPStatus.FORBIDDEN, {"ok": False, "error": origin_err, "type": "OriginError"})
-                return
-            if not _verify_operator_token(self.headers.get("X-LM-Operator-Token"), app.operator_token):
-                self._send_json(
-                    HTTPStatus.FORBIDDEN,
-                    {"ok": False, "error": "Missing or invalid X-LM-Operator-Token", "type": "CSRFError"},
-                )
+            if not self._authorize_workbench():
                 return
             parsed = urlparse(self.path)
             if parsed.path != "/api/watches":
@@ -3518,13 +3560,16 @@ def make_handler(app: MemoryWebApp) -> type[BaseHTTPRequestHandler]:
                 payload["project"] = qs["project"][0]
             if qs.get("now"):
                 try:
-                    payload["now"] = float(qs["now"][0])
+                    parsed_now = float(qs["now"][0])
                 except ValueError:
+                    parsed_now = math.nan
+                if not math.isfinite(parsed_now):
                     self._send_json(
                         HTTPStatus.BAD_REQUEST,
                         {"ok": False, "error": "now must be a finite number", "type": "ValueError"},
                     )
                     return
+                payload["now"] = parsed_now
             try:
                 self._send_json(HTTPStatus.OK, app.dispatch_watches_remove(payload))
             except PermissionError as exc:
@@ -3643,6 +3688,8 @@ def main(argv: list[str] | None = None) -> int:
         print(f"  URL     : {url}")
         print(f"  Database: {app.db_path}")
         print(f"  Operator: owner={app.owner} session={app.default_session} project={app.default_project}")
+        print(f"  Token   : {app.operator_token}")
+        print("  Paste the Token into the Android companion (X-LM-Operator-Token).", flush=True)
         print("Press Ctrl+C to stop.", flush=True)
         if args.open_browser:
             webbrowser.open(url)

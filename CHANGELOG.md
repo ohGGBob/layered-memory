@@ -4,7 +4,96 @@ From user zip `upstream-fixed-layered-memory.zip` through local overnight track 
 
 ## Unreleased
 
-- Added a zero-dependency deterministic memory provenance and claim grounding engine (`src/layered_memory/grounding.py`). `ground_claim`, `ground_claims`, and `memory_provenance` are strictly read-only, Access-scoped, and L1-safe: they never write the database, never create `memory_links` or `memory_audit_log`, and never leak L2 field values, other-owner rows, or inaccessible ids. Multi-sentence `text` splits on English `. ! ?` and Chinese `。！？` plus newlines. Verdicts are `supported`, `weakly_supported`, `contradicted`, or `ungrounded`, using public `tokens` / `relevance` plus deterministic polarity and numeric/version/port/date conflict signals. Wired CLI `ground-claim` / `provenance`, local Web `POST /api/grounding/verify` and `GET /api/grounding/provenance`, MCP `memory_ground_claim` / `memory_provenance`, and workbench capability `"grounding": true` without adding a panel. Added 7 regression tests, bringing the suite to 534. Package version remains 0.4.2; `service.py` and `upstream/` are unchanged.
+- Added a zero-dependency deterministic memory provenance and claim grounding engine (`src/layered_memory/grounding.py`). `ground_claim`, `ground_claims`, and `memory_provenance` are strictly read-only, Access-scoped, and L1-safe: they never write the database, never create `memory_links` or `memory_audit_log`, and never leak L2 field values, other-owner rows, or inaccessible ids. Multi-sentence `text` splits on English `. ! ?` and Chinese `。！？` plus newlines. Verdicts are `supported`, `weakly_supported`, `contradicted`, or `ungrounded`, using public `tokens` / `relevance` plus deterministic polarity and numeric/version/port/date conflict signals. Wired CLI `ground-claim` / `provenance`, local Web `POST /api/grounding/verify` and `GET /api/grounding/provenance`, MCP `memory_ground_claim` / `memory_provenance`, and workbench capability `"grounding": true` without adding a panel. Added 9 regression tests, bringing the suite to 950. Package version remains 0.4.2; `service.py` and `upstream/` are unchanged.
+
+- Android standalone OCR lifecycle, offline voice preference, and WebView self-healing (PR #37 follow-up):
+  - Saved/restored `OcrCaptureHelper.pendingPhoto` across Activity recreation with canonical path confinement inside `cacheDir/ocr_captures/`, skipped premature cleanup during configuration changes or background recreation, and swept stale `board_*.jpg` leftovers on startup.
+  - Added `RecognizerIntent.EXTRA_PREFER_OFFLINE = true` to `startVoiceInput()` and documented dependence on the device's offline Chinese speech pack.
+  - Updated `MainActivity.configureStudyView()` `onRenderProcessGone` to remove, destroy, and clear the dead `studyView` so re-selecting the tab rebuilds it cleanly.
+  - Added 1 regression test in `tests/test_android_standalone_scaffold.py`. The suite now has **941 tests**.
+
+- Android standalone StudyLedger + offline Chinese OCR / voice capture (`android-standalone/`, `src/layered_memory/study_web.py`, `study_ui.html`):
+  - Added `require_ui_token=True` bootstrap protection (`401 Unauthorized` on anonymous/invalid token, `403 CSRFError` on duplicate token headers) and `create_study_server(...)` helper to `study_web.py`.
+  - Embedded `StudyWebApp` (`android_standalone_offline`) inside `mobile_runtime.py` (`start_study_server`, cleaned up in `stop_server`, reported in `runtime_status`) sharing the on-device `layered_memory.db` and `memory.study.db` pair included in encrypted `.lmb` backups.
+  - Added default **StudyLedger** tab in `MainActivity.java` with minimal `StudyAndroid` JS bridge, bundled offline Google ML Kit Chinese OCR (`com.google.mlkit:text-recognition-chinese:16.0.1`) via app-private `FileProvider` cache (deleted immediately after OCR), and Android native `RecognizerIntent` (`zh-CN`) voice transcription feeding directly into StudyLedger's local desensitized draft extraction pipeline (`window.__studyReceiveNativeInput`).
+  - Added 3 regression tests across `tests/test_study_web.py` and `tests/test_android_standalone_scaffold.py`. The suite now has **940 tests**.
+
+- Android standalone backup and workbench privacy
+  - Export encrypted desktop-compatible `.lmb` archives through Android’s document picker. Validate the database pair, encrypt privately, and check the saved bytes on readback.
+  - Give local primary-only tar snapshots unique `.tar.gz` names and verify them before publication. Existing archives remain untouched.
+  - Require a token before serving embedded workbench pages, reject duplicate credentials on protected routes, and keep shared notes out of Android logs.
+  - Add a Java-to-Python recovery check to APK CI and 15 regression tests. The suite now has **937 tests**.
+
+- Standalone offline Android APK (`android-standalone/`, `com.layeredmemory.standalone`):
+  - Gradle + Chaquopy 17.2 embeds the live `src/layered_memory/` engine (`srcDir` + inspectable `syncLayeredMemoryEngine` copy into `app/build/`, never a second git copy).
+  - In-process `mobile_runtime.py` starts Schema v4 `MemoryService` on app-private SQLite (`application_id=0x4D454D33`, `user_version=4`) and serves `layered-memory-web` on loopback.
+  - Native Capture / Recall / Workbench tabs, `ACTION_SEND` share target, and ABIs `arm64-v8a` + `x86_64`. The existing `android/` companion is unchanged.
+  - `.github/workflows/android-apk.yml` adds `build-standalone-apk` to assemble, `apksigner verify`, and upload `layered-memory-standalone-debug.apk`.
+  - Added 5 scaffold tests. Package version remains **0.4.2**. Suite count at that point was **922**.
+
+- Android companion Phase 2 polish (`android/`, `.github/workflows/android-apk.yml`):
+  - Connection profiles persist server URL + operator token in `SharedPreferences`, with one-tap `127.0.0.1` / `10.0.2.2` / custom LAN IP, **Test Connection**, and a doctor summary card.
+  - Offline queue UX shows pending vs synced counts, inspects pending SQLite rows, clears synced items, and retries failed syncs with per-item errors.
+  - Debug APK cleartext HTTP now covers arbitrary RFC1918 LAN IPs; the in-app URL validator still rejects public HTTP hosts.
+  - `layered-memory-web` prints the startup `X-LM-Operator-Token` so a phone can paste it.
+  - Added GitHub Actions workflow `android-apk.yml` (`workflow_dispatch` plus `android/**` / `web.py` / `web_mobile.html` path filters) that builds, `apksigner verify`s, and uploads `layered-memory-debug.apk` + `SHA256SUMS.txt`. `ci.yml` stays unchanged.
+  - Workbench WebView auto-loads after a successful probe, uses software compositing, and reports load / JS / renderer errors instead of a blank pane.
+  - Added phone-width `GET /mobile` 10-tab workbench (`web_mobile.html`) so the Android WebView can render all panels without horizontal overflow.
+  - If the WebView renderer crashes, the companion falls back to a native 10-tab workbench that calls the same authenticated APIs.
+  - Probe success no longer steals the Capture/Offline tabs; connection URL/token are snapshotted on the UI thread before background HTTP; the doctor summary card stays visible after the connection panel collapses. Opening **Connection settings** keeps the panel open so a late probe cannot hide the URL/token fields.
+  - Quick-Capture now assigns a unique `source_key` per share/record so a second capture is not rejected with `source_key already belongs to a different point`, and the record/search status line sits above the fold.
+  - Offline queue summary stays fully visible after **Sync to Server** (the list scrolls back to the pending/synced counts).
+  - Capture and Offline tabs hide the doctor card so share/record status stays above the fold; `/mobile` tabs wrap at phone width instead of scrolling sideways.
+  - Expanded Android scaffold tests. Package version remains **0.4.2**.
+
+- Android APK packaging and mobile companion (`android/`, `com.layeredmemory.app`):
+  - Added a Gradle-free debug APK build (`android/build_apk.sh`) using SDK 33 `aapt2` / `javac` / `d8` / `zipalign` / `apksigner`.
+  - Dual-mode app: workbench WebView, native quick-capture/recall, on-device SQLite offline store with **Sync to Server**, and `ACTION_SEND` share target.
+  - Cleartext HTTP limited to loopback / emulator hosts; `adb reverse` is the recommended phone path.
+  - Web console now accepts Host/Origin `10.0.2.2`, serves a phone-width workbench layout, and exposes authenticated `GET /api/search` for native clients.
+  - Added 8 regression tests for a total of 914. Package version remains **0.4.2**.
+
+- PR #32 follow-up cleanup:
+  - Validated `verified_at` via `stamp(verified_at)` in `StudyLedgerService.submit_errata` (`src/layered_memory/study_guardrail.py`) to reject `NaN`/`Inf` and booleans.
+  - Deduplicated `_replace_atomic` by importing the shared helper from `src/layered_memory/batch.py` into `src/layered_memory/snapshots.py`.
+  - Documented `/api/decay` (`dry_run=False`) in the PR #32 Web read-only guard note below.
+  - Added 1 regression test for a total of 906.
+
+- Cross-sector bug fixes and compatibility hardening (without touching `upstream/layered_memory.py` or `src/layered_memory/service.py`):
+  - **Zero-dependency mypy compatibility** (`pyproject.toml`): added `[[tool.mypy.overrides]]` with `ignore_missing_imports = true` for optional `cryptography` / `cryptography.*` so `verify_all.py --require-types` passes cleanly without `[backup]` extras while preserving `warn_unused_ignores = true` in CI.
+  - **Federation L1 redaction fix** (`src/layered_memory/federation.py`): preserved `summary = None` when `hit.level == "L1"` and `hit.summary is None`, skipped deduplicating redacted hits as `"None"`, and rendered `[L1 summary redacted]` in Markdown output.
+  - **Web console read-only & input hardening** (`src/layered_memory/web.py`): enforced `self.read_only` checks across `/api/reset-demo`, live `/api/scenarios/run`, `/api/decay` (`dry_run=False`), `/api/record`, `/api/confirm`, `/api/append-details`, `/api/correct-detail`, `/api/correct-summary`, `/api/attest`, `/api/adopt`, `/api/forget`, `/api/erase-point`, `/api/batch/import` (`dry_run=False`), `/api/graph/link|unlink`, `/api/snapshots/create`, `/api/handoff/import` (`dry_run=False`), `/api/ingest` (`dry_run=False`), `/api/consolidate/apply` (`dry_run=False`), and skipped `record_web_audit` writes in read-only mode. Added `_require_int` / `_require_float` to reject booleans and non-finite `NaN`/`Inf` across `MemoryWebApp.__init__`, `_parse_details`, `/api/record`, `/api/attest`, `/api/consolidate/apply`, `DELETE /api/watches?now=...`, and core int parameters while preserving `TypeError` for non-numeric types.
+  - **StudyLedger & MCP numeric validation** (`src/layered_memory/mcp_study.py`, `src/layered_memory/study_guardrail.py`): enforced `math.isfinite(expires_at)` in `_details_from_fields` and used `stamp(now)` across `StudyLedgerService` methods.
+  - **SQLite variable-limit chunking** (`src/layered_memory/explain.py`, `src/layered_memory/handoff.py`, `src/layered_memory/packer.py`): chunked `src_id IN (...)` queries at 400 IDs to avoid `sqlite3.OperationalError: too many SQL variables` with `>= 500` visible IDs; preserved deterministic sort order in `handoff._internal_links`.
+  - **Snapshot TOCTOU & Windows NTFS replace safety** (`src/layered_memory/snapshots.py`, `src/layered_memory/batch.py`): replaced `mkstemp + unlink` staging in `restore_snapshot` with a private `TemporaryDirectory` and added bounded `win32` `PermissionError` retry around `os.replace`.
+  - **Windows console UTF-8 stdout** (`src/layered_memory/cli.py`): added `_write_stdout` fallback to `sys.stdout.buffer` on `UnicodeEncodeError`.
+  - Added 10 regression tests for a total of 905.
+
+- Added `points` to list and verify registered encrypted recovery points. Select a point by ID or an inclusive time limit. A damaged selection never silently falls back to an older copy.
+- Added preview-first `recover` with a reviewed plan bound to the selected archive, inventory, destination and optional live reference. Operators can require a StudyLedger sidecar or current drill receipt.
+- Both restore paths now recheck staged files and publish through an exclusive directory rename. Linux systems with procfs retain the original staging parent during cleanup. Added 65 regression tests for a total of 895. See the [recovery guide](docs/OPERATIONS.md).
+
+- Added independent check and delivery age limits to `monitor-status`, an opt-in strict exit code and Prometheus text output. Read-only probes use saved state without opening backups or sending notifications.
+- Added `monitor-retry` to preview and resume pending deliveries without a backup password. It verifies the original configuration, preserves event IDs and never advances the health check timestamp.
+- Monitor commands can wait for the state lock. The foreground watcher defers a check on lock contention and rejects inconsistent notification histories. Added 44 regression tests for a total of 830. See the [operator guide](docs/OPERATIONS.md).
+
+- Added `monitor` for scheduled or continuous backup health checks. Persistent incident state suppresses transient failures and supports reminders and confirmed recovery notices. Use `monitor-status` to inspect the last check and outstanding deliveries offline.
+- Failed deliveries retry independently in order, including after a restart. Each event has a stable ID for local file and HTTPS receiver deduplication.
+- Added optional `auto --lock-wait-seconds` for brief contention with monitoring. Added 67 regression tests for a total of 786. See the [operator guide](docs/OPERATIONS.md).
+
+- Added `health` to verify the managed backup inventory and enforce thresholds for freshness, valid copies, free space, StudyLedger coverage and recovery drills.
+- Added `drill` and `auto --drill` for isolated restores, deep diagnostics and rollback tests before automatic pruning. Interrupted drills are retried without waiting for the next backup.
+- Added structured backup failure events on stderr with optional private JSON files and opt-in HTTPS delivery. The Windows verification gate now identifies failed tests without including private subtest values in annotations. Added 54 regression tests for a total of 719. See the [operator guide](docs/OPERATIONS.md).
+
+- Added due-aware encrypted backups via `auto`, foreground scheduling via `--watch`, and opt-in automatic pruning after a verified backup. Retention combines recent, daily, weekly, monthly and minimum-age rules.
+- Added `prune` for registered archives and `retire` for manual originals after verified rekey. Both preview by default and recheck the reviewed plan before removal. Added 59 regression tests for a total of 665. See the [operator guide](docs/OPERATIONS.md).
+
+- Added `layered-memory-backup rekey` to upgrade plaintext backups or rotate passwords. The new encrypted copy is verified before publication and preserves the original manifest and SQLite bytes.
+- Added `plan --against` and guarded `restore --against --expect-plan`. Aggregate reports cover both databases. Stale plans and detected reversals of deletion or access restrictions stop publication. Added 45 regression tests for a total of 606. See the [recovery drill](docs/OPERATIONS.md).
+
+- Added authenticated encrypted `.lmb` archives via `layered-memory-backup --encrypt` or `--password-file` on each subcommand. Optional `[backup]` installs cryptography for Argon2id and AES-256-GCM. Old plaintext backups remain readable.
+- StudyLedger now commits paired changes in an attached SQLite transaction, including course imports and relay history. Workspace and quiz reads share a consistent snapshot. Paired commit markers detect divergent WAL files in writes, backup, restore and doctor. See [recovery instructions](docs/OPERATIONS.md). Added 34 tests for a total of 561.
+
 - Upgraded the offline Local Web UI workbench to expose the Phase 15–18 operator subsystems (`src/layered_memory/web_ui.html`, `web_ui.py`, `web.py`). The tabbed console now has 10 panels: the existing Overview, Packer, Timeline, Policy, Graph, and Handoff views plus Explain / Why-Not (`GET /api/recall/explain`, `GET /api/recall/why-not`), Staging Review Queue (`GET /api/staging/proposals`, `POST /api/staging/propose`, dry-run-first `POST /api/staging/review`), Federation (`GET /api/federation/sources`, `GET /api/federation/recall`, `POST /api/federation/pack`), and Watchlist & Alerts (`GET /api/watches`, `GET /api/watches/evaluate`, `POST /api/watches`, `POST /api/watches/remove`, `DELETE /api/watches`). Dynamic API content stays on `textContent` / `document.createElement`. `--read-only` hides mutating propose/review-apply/watch add/remove controls while listing and dry-run preview remain available. `GET /api/workbench/capabilities` still never opens the database and now reports all 10 panels, server `read_only` mode, and the registered `federated_sources` count. Fresh-DB capability and list calls do not create `memory_proposals` or `memory_watches`. Added 3 regression tests, bringing the suite to 527. Package version remains 0.4.2; `service.py` and `upstream/` are unchanged.
 - Added a zero-dependency deterministic memory watchlist, saved-query, and proactive alert engine (`src/layered_memory/watch.py`). Companion table `memory_watches` is created lazily on write only. `list_watches`, `evaluate_watches`, and doctor never create the table. Supported rules are `query_match`, `expiring_soon`, `unconfirmed_ratio`, `pending_proposals`, and `secret_hygiene`. Evaluation is Access-scoped and L1-safe: alerts never leak L2 field values, other-owner rows, or raw secret text. Re-adding the same `(owner, project, session, name)` upserts and returns `updated: true`. Writes record metadata-only `watch_add` / `watch_remove` audit events. Wired CLI `watch-add` / `watch-list` / `watch-remove` / `watch-check`, local Web `GET/POST/DELETE /api/watches`, `POST /api/watches/remove`, and `GET /api/watches/evaluate`, MCP `memory_list_watches` / `memory_evaluate_watches` / `memory_add_watch` / `memory_remove_watch`, workbench capability `watches`, and a read-only doctor `watches.counts` check. Added 6 regression tests, bringing the suite to 524. Package version remains 0.4.2; `service.py` and `upstream/` are unchanged.
 - Added a zero-dependency read-only multi-database federation, recall fusion, and context pack engine (`src/layered_memory/federation.py`). Every source is opened strictly read-only (`mode=ro` + `query_only`); missing files are never created. `federated_recall` fuses Access-scoped L1 hits with RRF (`k=60`) or per-source weighted normalization, deterministic tie-breaking, and optional near-duplicate collapse (`also_in_sources`). `federated_pack` reuses `packer.estimate_tokens` and keeps `used_tokens <= budget_tokens` with source attribution and XML escaping. Wired CLI `federated-recall` / `federated-pack`, local Web `GET /api/federation/sources`, `GET /api/federation/recall`, and `POST /api/federation/pack` (startup `--federated-source alias=path[:weight]` only; callers cannot pass raw paths), MCP `memory_federated_sources` / `memory_federated_recall` / `memory_federated_pack` (allowed under `--read-only`; clients cannot override owner/permissions/`now` or pass paths), and workbench capability `federation`. Added 10 regression tests, bringing the suite to 518. Package version remains 0.4.2; `service.py` and `upstream/` are unchanged.

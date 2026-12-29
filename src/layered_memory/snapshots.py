@@ -27,6 +27,7 @@ from typing import Any, Mapping
 
 from layered_memory import SCHEMA_VERSION, __version__, stamp
 from layered_memory.audit import AUDIT_TABLE, AuditLog, verify_chain
+from layered_memory.batch import _replace_atomic
 from layered_memory.doctor import run_doctor
 from layered_memory.graph import GRAPH_TABLE, inspect_graph_counts
 
@@ -593,7 +594,7 @@ def _write_bundle_atomic(out_path: Path, manifest_bytes: bytes, db_bytes: bytes,
                     _add_tar_bytes(tar, DB_MEMBER_NAME, db_bytes, mtime=mtime)
             raw.flush()
             os.fsync(raw.fileno())
-        os.replace(tmp_path, out_path)
+        _replace_atomic(tmp_path, out_path)
     except Exception:
         try:
             tmp_path.unlink()
@@ -797,27 +798,12 @@ def restore_snapshot(
             raise SnapshotError(f"pre-restore online backup failed: {exc}") from exc
         backup_path = str(backup)
 
-    fd, tmp_name = tempfile.mkstemp(
-        prefix=".lm-snap-restore-",
-        suffix=".sqlite",
-        dir=str(parent),
-    )
-    os.close(fd)
-    staged = Path(tmp_name)
-    try:
-        staged.unlink()
+    with tempfile.TemporaryDirectory(prefix=".lm-snap-restore-", dir=str(parent)) as stage_dir:
+        staged = Path(stage_dir) / DB_MEMBER_NAME
         _extract_verified_db(bundle, staged)
         _unlink_sidecars(target)
-        os.replace(staged, target)
+        _replace_atomic(staged, target)
         _unlink_sidecars(target)
-    except Exception:
-        try:
-            if staged.exists():
-                staged.unlink()
-        except OSError:
-            pass
-        _unlink_sidecars(staged)
-        raise
     return RestoreResult(
         ok=True,
         target_db_path=str(target),

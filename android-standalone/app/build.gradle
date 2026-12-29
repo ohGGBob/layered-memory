@@ -1,0 +1,90 @@
+// SPDX-License-Identifier: MIT
+plugins {
+    id "com.android.application"
+    id "com.chaquo.python"
+}
+
+def repoRoot = rootProject.projectDir.parentFile
+def layeredMemorySrc = new File(repoRoot, "src")
+
+def backupProvider = configurations.create("backupProvider") {
+    canBeConsumed = false
+}
+configurations.implementation.extendsFrom(backupProvider)
+dependencies {
+    // Lightweight Argon2id and streaming AES-GCM, without registering a provider.
+    add("backupProvider", "org.bouncycastle:bcprov-jdk15to18:1.87")
+    // Align Kotlin stdlib / jdk7 / jdk8 brought in by ML Kit and AndroidX to avoid duplicate classes.
+    implementation platform("org.jetbrains.kotlin:kotlin-bom:1.8.22")
+    // Bundled offline Chinese + Latin OCR for board/PPT photo capture (zero network required).
+    implementation "com.google.mlkit:text-recognition-chinese:16.0.1"
+    // Deterministic FileProvider support for private camera OCR capture cache.
+    implementation "androidx.core:core:1.13.1"
+}
+
+// Only this host-side check needs the desktop Python backup extra.
+tasks.register("checkBackupInterop", Exec) {
+    def checkScript = rootProject.file("tools/check_backup.py")
+    doFirst {
+        commandLine "python3.12", checkScript, backupProvider.singleFile
+    }
+}
+
+android {
+    namespace "com.layeredmemory.standalone"
+    compileSdk 34
+
+    defaultConfig {
+        applicationId "com.layeredmemory.standalone"
+        minSdk 24
+        targetSdk 34
+        versionCode 1
+        versionName "0.4.2"
+        ndk {
+            abiFilters "arm64-v8a", "x86_64"
+        }
+    }
+
+    buildTypes {
+        debug {
+            debuggable true
+        }
+        release {
+            minifyEnabled false
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+}
+
+chaquopy {
+    defaultConfig {
+        version = "3.12"
+        buildPython "python3.12"
+        extractPackages "layered_memory"
+    }
+    sourceSets {
+        getByName("main") {
+            srcDir("src/main/python")
+            // Live repo engine: never vendor a second copy of src/layered_memory.
+            srcDir(layeredMemorySrc)
+        }
+    }
+}
+
+// Optional inspectable sync into the build tree (not git). Chaquopy reads ../src.
+tasks.register("syncLayeredMemoryEngine", Copy) {
+    from(layeredMemorySrc) {
+        include "layered_memory/**"
+        exclude "**/__pycache__/**"
+        exclude "**/*.pyc"
+    }
+    into(layout.buildDirectory.dir("synced-layered-memory"))
+}
+
+tasks.named("preBuild").configure {
+    dependsOn("syncLayeredMemoryEngine")
+}

@@ -3,11 +3,13 @@
 
 from __future__ import annotations
 
+import ast
 import hashlib
 import http.client
 import json
 import math
 import sqlite3
+import sys
 import tempfile
 import threading
 import unittest
@@ -226,6 +228,69 @@ class GroundingCoreTests(GroundingTestCase):
         )
         self.assertEqual(missing["verdict"], "ungrounded")
         self.assertEqual(missing["citations"], [])
+
+    def test_cjk_english_negation_numeric_version_edge_cases(self) -> None:
+        fixtures = (
+            ("en-not", "cache writes are allowed", "cache writes are not allowed", "polarity_conflict"),
+            ("en-never", "retries never happen", "retries happen daily", "polarity_conflict"),
+            ("en-no", "guest login is permitted", "guest login is no longer permitted", "polarity_conflict"),
+            ("cjk-bushi", "会议室可以使用", "会议室不是可以使用", "polarity_conflict"),
+            ("cjk-buyao", "请保留备份策略", "请不要保留备份策略", "polarity_conflict"),
+            ("cjk-jinzhi", "导出接口保持开放", "导出接口已经禁止", "polarity_conflict"),
+            ("cjk-quxiao", "导出功能已经开放", "导出功能已经取消", "polarity_conflict"),
+            ("cjk-port", "服务监听端口 443", "服务监听端口 8443", "numeric_conflict"),
+            ("cjk-version", "客户端版本是 2.0.1", "客户端版本是 2.1.0", "numeric_conflict"),
+            ("cjk-date", "发布日期是 2026-01-15", "发布日期是 2026-02-01", "numeric_conflict"),
+            ("en-date", "release date is 2026-01-15", "release date is 2026-03-01", "numeric_conflict"),
+        )
+        for key, summary, claim, signal in fixtures:
+            memory_id = self.make(key, summary)
+            self.confirm(memory_id)
+            report = ground_claim(self.svc, claim, self.access, now=NOW)
+            self.assertEqual(report["verdict"], "contradicted", (claim, report))
+            self.assertTrue(report["citations"], claim)
+            self.assertIn(signal, report["citations"][0]["conflict_signals"], claim)
+            self.assertTrue(
+                any(item["code"] == signal for item in report["reasons"]),
+                claim,
+            )
+
+        aligned = self.make("aligned", "feature flag is enabled")
+        self.confirm(aligned)
+        same = ground_claim(self.svc, "feature flag is enabled", self.access, now=NOW)
+        self.assertEqual(same["verdict"], "supported")
+        self.assertEqual(same["citations"][0]["conflict_signals"], [])
+
+    def test_grounding_module_imports_with_stdlib_only(self) -> None:
+        source = Path("src/layered_memory/grounding.py")
+        if not source.is_file():
+            source = Path(__file__).resolve().parents[1] / "src" / "layered_memory" / "grounding.py"
+        tree = ast.parse(source.read_text(encoding="utf-8"))
+        allowed_roots = set(sys.stdlib_module_names) | {"layered_memory"}
+        imported: set[str] = set()
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                imported.update(alias.name.split(".", 1)[0] for alias in node.names)
+            elif isinstance(node, ast.ImportFrom) and node.module:
+                imported.add(node.module.split(".", 1)[0])
+        unexpected = sorted(name for name in imported if name not in allowed_roots)
+        self.assertEqual(unexpected, [])
+        self.assertNotIn("cryptography", imported)
+
+        before = set(sys.modules)
+        import layered_memory.grounding as grounding_mod
+
+        self.assertTrue(callable(grounding_mod.ground_claim))
+        self.assertTrue(callable(grounding_mod.ground_claims))
+        self.assertTrue(callable(grounding_mod.memory_provenance))
+        loaded = set(sys.modules) - before
+        third_party = sorted(
+            name.split(".", 1)[0]
+            for name in loaded
+            if name.split(".", 1)[0] not in allowed_roots
+            and not name.startswith("_")
+        )
+        self.assertEqual(third_party, [])
 
     def test_batch_text_split_and_grounded_ratio(self) -> None:
         meal = self.make("meal", "lunch special is pork rice")

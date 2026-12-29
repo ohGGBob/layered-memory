@@ -18,19 +18,136 @@
 ## Operator backups and retention
 
 `layered-memory-backup` reads complete SQLite files outside the `Access` model.
-Archives are **unencrypted** and can contain every owner's private fields, hidden
-point text, study notes, answers, logs and residual data in unused SQLite pages.
-Keep the archive and staging directories on trusted storage with restricted access.
-Backups survive later erasure. Include old copies in retention and deletion policies.
+Archives may include every owner's private fields, hidden point text, notes,
+answers, logs and data in unused SQLite pages. Use `--encrypt` for a hidden
+prompt or `--password-file` with a protected file or stdin. Omitting both
+options on `create` keeps the legacy plaintext format. The optional `[backup]` extra uses
+the cryptography library. A request for encryption always fails closed.
 
-Restore only trusted archives into a fresh directory. SHA-256 and integrity checks
-detect damage but cannot authenticate the sender. Pause StudyLedger writes and let
-outstanding operations finish before backup. Each database can commit separately.
-See the [operator guide](docs/OPERATIONS.md) for a recovery drill.
+Envelope v1 has an eight-byte magic/version header (`LMBENC`, byte 1, LF),
+a random 16-byte salt and 12-byte nonce. Argon2id uses 64 MiB, three iterations
+and four lanes to derive a 32-byte key. AES-256-GCM authenticates the header,
+salt and nonce as associated data, encrypts the entire ZIP and appends a
+16-byte tag. No archive-supplied KDF cost is accepted. An encrypted restore
+authenticates the full stream before parsing ZIP metadata or opening SQLite.
+Keep passwords separate. There is no password reset or key escrow.
+
+Use protected local temporary storage. Online SQLite copies, decrypted
+verification scratch space and restored databases contain plaintext. Include
+old copies in deletion policies. Restore only trusted data into fresh directories.
+A password authenticates possession of the shared secret, without identifying
+a specific sender. Plaintext archive checksums detect accidental corruption.
+
+Use `rekey` to encrypt a legacy archive or rotate its password. Only the new
+file uses the new password. The original archive and its copies remain readable
+with their original credentials. Keep temporary storage private during rotation.
+
+Automatic backups require encryption. Keep a dedicated, operator-only local
+directory on a filesystem with reliable advisory locks, hard links and atomic
+renames. Keep the password elsewhere. The plaintext index records a source
+fingerprint, timestamps in generated names, and ciphertext hashes. Treat it as
+trusted state. A writable directory or a compromised local account can defeat
+file checks. Locks coordinate cooperating processes only.
+
+Review `prune` before applying a retention policy. Unattended deletion requires
+`auto --prune` and a fresh verified backup. Source file identity and shared
+record checks cannot prove database lineage. Use a new directory after restoring
+or replacing a database. Use `retire` for a manual original only after checking
+its encrypted replacement. Both manual cleanup commands require a matching
+plan ID and `--execute`. Removal is per file, with no batch rollback. Inspect
+private staging directories and unregistered copies after interruption.
+Unlinking does not securely erase storage, replicas or filesystem snapshots.
+
+Recovery drills restore only encrypted archives. They use private temporary
+space for a ciphertext copy, a decrypted ZIP and the restored databases, then
+exercise writes and rollback on disposable copies. Protect temporary storage
+and check it after an abrupt stop. The local drill receipt binds a completed
+run to the registered ciphertext. Protect it like the index. A successful
+drill does not authorize restoring old data over newer deletion requests.
+
+Failure events contain only the operation, a fixed code and a timestamp.
+Use private alert directories and webhook files, separate from backup data
+and passwords. An explicit `--alert-webhook-file` enables network delivery to
+the configured HTTPS endpoint. This discloses event timing, operation, failure
+category and the sender's network address. No webhook is enabled by default.
+Monitor failures of the alert channel separately and schedule independent
+freshness checks to detect a stopped backup process.
+
+The optional `monitor` command persists health counts, timestamps, a
+configuration fingerprint and outstanding notifications. Protect its local
+state separately from backup data and credentials. Notifications include
+issue codes and random event IDs. Webhook receivers should deduplicate by
+`Idempotency-Key` because an interrupted acknowledgement can lead to replay.
+The monitor binds the webhook file path. Changing its contents changes the
+destination for pending events too. Drain the queue before changing receivers.
+Use an independent check of `monitor-status` timestamps to detect a stopped
+monitor. A compromised account can tamper with local state and receipts.
+
+`monitor-status` can flag stale checks and export Prometheus text without
+opening the archives or any credential files. The timestamp, incident phase
+and queue counts still expose operational information. Limit access to
+metric files and collectors. No endpoint is started by the CLI.
+
+`monitor-retry` requires the original monitor configuration and defaults to
+preview. Execution can send recorded events without the backup password.
+Restrict write access to the state directory and delivery configuration.
+Check the current webhook destination before resuming a queue. Retries do
+not count as health checks or prove that the backup is recoverable.
+
+An older backup can reintroduce erased content or remove tombstones. When
+a current database is available, inspect `plan --against` and supply both
+`--against` and `--expect-plan` to `restore`. The guard recomputes the comparison,
+rejects stale plans and blocks detected privacy regressions. It compares all
+owners and exposes aggregate counts only. It cannot infer unrecorded deletions,
+authenticate lineage, or prevent writes after the comparison. Pause writers
+before an actual cutover and reconcile any external deletion requests.
+Restoring without a reference is still supported for disaster recovery.
+
+For managed backups, `points` verifies only the displayed selection. Use
+`health` to check the whole inventory. `recover` verifies the selected
+encrypted archive again and requires an approved plan for publication.
+Include `--against` when a live reference is available. A recovery point ID
+identifies registered bytes. It cannot authenticate the operator or establish
+that the local index is trustworthy. Keep the index and drill receipt private.
+
+Both restore commands require a trusted, stable destination parent on a
+filesystem with exclusive directory rename support. Linux with procfs also
+pins that parent for staging and cleanup. On other systems, moving the parent
+can strand plaintext staging files. Check for private temporary copies after
+an interruption. Do not let untrusted processes write to the staging area.
+
+StudyLedger writes attach the sidecar to the primary transaction. A matching
+commit marker in each file detects interrupted WAL commits or mixed copies.
+WAL crash atomicity remains per file. Legacy writers and direct SQL can bypass
+this protocol. See the [operator guide](docs/OPERATIONS.md) for recovery steps.
 
 Decay previews expose memory IDs and field keys to holders of `memory:decay_owner`.
 Protect the plan as sensitive metadata. Confirmation rechecks this permission, then
 validates the planned changes within the write transaction.
+
+## Android standalone
+
+The standalone app uses the desktop v1 envelope. It verifies an online
+SQLite snapshot and the inner ZIP in a dedicated job under Android private
+no-backup storage. Plaintext scratch files are removed before the document
+picker opens. Cancellation and failure trigger cleanup. A fresh process
+sweeps abandoned job directories on launch. File deletion cannot guarantee
+physical erasure on flash storage. The database itself remains plaintext
+inside the app sandbox. Debug builds are for testing on trusted devices.
+
+The password stays in the native flow. It is never passed to Python, saved in
+an Activity bundle or sent to the document provider. The provider receives
+ciphertext, a proposed name and file size. A successful readback establishes
+that the selected provider returned identical bytes at that time. Verify the
+archive again on the destination computer before relying on it.
+
+The embedded HTTP server enables `require_ui_token=True`. The host supplies
+a per-server `X-LM-Operator-Token` header when opening the loopback WebView.
+HTML pages embed this token, so all four page aliases check it before rendering.
+Only a version and status are public via `/api/health`. Desktop HTML remains
+accessible by default to clients that can reach the server and satisfy its
+Host check. Treat such clients as trusted. Protected routes reject repeated
+operator-token headers.
 
 ## Portable verified snapshots
 
@@ -113,10 +230,10 @@ model and security boundaries:
   `X-Frame-Options: DENY`, and `Referrer-Policy: no-referrer`.
 - **`--allow-remote` and `Host` validation**: Enabling `--allow-remote` does
   **not** disable `Host` validation. The allowlist always includes loopback
-  hosts plus any explicit non-wildcard `--host` and repeatable `--allowed-host`
-  entries; when binding a wildcard address (`0.0.0.0` / `::`), operators must
-  pass `--allowed-host <hostname-or-ip>` for each remote `Host` they intend to
-  accept.
+  hosts, the Android emulator alias `10.0.2.2`, plus any explicit non-wildcard
+  `--host` and repeatable `--allowed-host` entries; when binding a wildcard
+  address (`0.0.0.0` / `::`), operators must pass `--allowed-host <hostname-or-ip>`
+  for each remote `Host` they intend to accept.
 - **Authenticated read-only state & token safety**: Both `GET /api/state` and
   all `POST` endpoints require the startup-generated `X-LM-Operator-Token`
   (compared in constant time on UTF-8 bytes after rejecting non-ASCII input so
