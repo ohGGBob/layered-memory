@@ -178,15 +178,17 @@ class SubmissionBundleTests(unittest.TestCase):
 
     def test_secret_re_matches_expanded_key_patterns(self) -> None:
         exporter = _load_exporter()
+        begin = "-----BEGIN "
+        end = "-----"
         samples = (
             "sk-" + ("A" * 20),
             "AIza" + ("B" * 35),
             "ghp_" + ("C" * 36),
             "github_pat_" + ("D" * 22),
-            "-----BEGIN DSA PRIVATE KEY-----",
-            "-----BEGIN EC PRIVATE KEY-----",
-            "-----BEGIN OPENSSH PRIVATE KEY-----",
-            "-----BEGIN ENCRYPTED PRIVATE KEY-----",
+            begin + "DSA PRIVATE KEY" + end,
+            begin + "EC PRIVATE KEY" + end,
+            begin + "OPENSSH PRIVATE KEY" + end,
+            begin + "ENCRYPTED PRIVATE KEY" + end,
         )
         for sample in samples:
             self.assertIsNotNone(exporter.SECRET_RE.search(sample), sample)
