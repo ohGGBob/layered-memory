@@ -1,4 +1,5 @@
   // --- Partial UI Helpers ---
+// SPDX-License-Identifier: MIT
   function renderDraftFeedbackHtml(draft) {
     if (!draft) return "";
     const hasFixes = (draft.suspect_ocr_spans || []).some((sp) => sp.suggested);
@@ -534,7 +535,7 @@
           <label for="input-ground-claim">学习笔记或勘误声明</label>
           <textarea id="input-ground-claim" name="claim" rows="3" maxlength="2000" placeholder="例如：TLB 未命中时先查内存多级页表，再将映射回填 TLB" required>${esc(StudyStore.groundingClaimDraft || "")}</textarea>
           <div class="btn-row">
-            <button type="submit" class="btn teal" id="btn-ground-claim">核验声明</button>
+            <button type="submit" class="btn teal" id="btn-ground-claim" ${StudyStore.groundingBusy ? "disabled" : ""}>核验声明</button>
           </div>
         </form>
         <div id="grounding-result-slot">${resultHtml}</div>
