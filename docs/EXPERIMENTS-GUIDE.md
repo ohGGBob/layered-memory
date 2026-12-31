@@ -21,6 +21,7 @@
    ```powershell
    layered-memory-eval --corpus exp1_os_corpus.json --no-bench --output exp1_report.md
    ```
+5. **已完成记录（2026-12-30，`my-feature` 分支）**：以计算机导论（第 1/2/5 章与人工智能伦理）为目标课、线性代数与高等数学为干扰课，完成一次 `external_corpus` 对照（`ocr_cases` 24 / `errata_cases` 18 / `target_course_notes` 16 / `distractor_notes` 110 / `cross_course_queries` 6 / `decay_notes` 8，`--check-quotas` 返回 `READY`）。指标、样本口径与局限见 [`docs/experiments/exp1-report.md`](experiments/exp1-report.md)。该记录为单次小样本实测：OCR 错字与勘误是基于真实课件文本构造的样本，跨课查询为针对共享词面概念的干扰压力测试；语料文件按本手册第 1 步红线不入库，`examples/study_corpus_template.json` 保持未填。
 
 ---
 

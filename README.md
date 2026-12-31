@@ -26,10 +26,11 @@
 > | [`docs/STUDYLEDGER.md`](docs/STUDYLEDGER.md) | 方案 B 模块总览、AI 分层边界与诚实声明 |
 > | [`docs/PROVENANCE.md`](docs/PROVENANCE.md) | 原创溯源（`upstream/` 为团队早期原型）、Git 贡献者占位与依赖许可 |
 > | [`docs/EXPERIMENTS-GUIDE.md`](docs/EXPERIMENTS-GUIDE.md) | 实验一/二/三采集模板、配额校验与真机压测步骤 |
+> | [`docs/experiments/exp1-report.md`](docs/experiments/exp1-report.md) | 实验一真实课程语料对照评测记录（`external_corpus`，含口径与局限） |
 > | [`android-standalone/README.md`](android-standalone/README.md) | Chaquopy + ML Kit 离线独立 APK 构建与安全边界 |
 > | [`docs/PRINCIPLES.md`](docs/PRINCIPLES.md) | Schema v4 分层记忆原理说明（论文体） |
 >
-> **当前进度诚实徽章**：软件工程、端侧离线 APK、跨端同步与双端 CI 闭环**已完成**；真实专业课对照语料（实验一）、物理 OPPO 真机压测（实验二）与校园 48h 闭卷试点（实验三）**尚未回填实测数据**，模板保持 `template_unfilled`、`p_value: null`，绝不虚构任何指标。
+> **当前进度诚实徽章**：软件工程、端侧离线 APK、跨端同步与双端 CI 闭环**已完成**；**实验一**已用计算机导论 + 线性代数 / 高等数学真实课件语料完成一次本地 `external_corpus` 对照（见 [`docs/experiments/exp1-report.md`](docs/experiments/exp1-report.md)，样本规模、口径与局限以报告为准；OCR 错字与勘误为基于真实课件文本构造的样本）；物理 OPPO 真机压测（实验二）与校园 48h 闭卷试点（实验三）**尚未回填实测数据**，`examples/study_corpus_template.json` 保持 `template_unfilled`、`p_value: null`，绝不虚构任何指标。
 
 ---
 
