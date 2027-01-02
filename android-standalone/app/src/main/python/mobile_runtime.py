@@ -115,11 +115,18 @@ def _require_service() -> MemoryService:
 
 def runtime_status() -> dict[str, Any]:
     """Live banner payload for the native Android UI."""
-    db_path = _STATE["db_path"]
+    with _LOCK:
+        db_path = _STATE["db_path"]
+        port = _STATE["port"]
+        study_port = _STATE["study_port"]
+        host = _STATE["host"] or "127.0.0.1"
+        token = _STATE["token"]
+        study_ready = _STATE["study_server"] is not None
+        study_token = _STATE["study_token"]
+        last_point_id = _STATE["last_point_id"]
+        last_memory_id = _STATE["last_memory_id"]
+        last_version = _STATE["last_version"]
     schema = inspect_schema(db_path) if db_path and Path(db_path).is_file() else {}
-    port = _STATE["port"]
-    study_port = _STATE["study_port"]
-    host = _STATE["host"] or "127.0.0.1"
     return {
         "ok": bool(schema.get("ok")),
         "engine": "Standalone On-Device Python Engine (Schema v4)",
@@ -131,16 +138,16 @@ def runtime_status() -> dict[str, Any]:
         "application_id_hex": schema.get("application_id_hex"),
         "host": host,
         "port": port,
-        "token": _STATE["token"],
+        "token": token,
         "url": None if port is None else f"http://{host}:{int(port)}",
         "mobile_url": None if port is None else f"http://{host}:{int(port)}/mobile",
-        "study_ready": _STATE["study_server"] is not None,
+        "study_ready": study_ready,
         "study_port": study_port,
-        "study_token": _STATE["study_token"],
+        "study_token": study_token,
         "study_url": None if study_port is None else f"http://{host}:{int(study_port)}/",
-        "last_point_id": _STATE["last_point_id"],
-        "last_memory_id": _STATE["last_memory_id"],
-        "last_version": _STATE["last_version"],
+        "last_point_id": last_point_id,
+        "last_memory_id": last_memory_id,
+        "last_version": last_version,
     }
 
 
@@ -153,16 +160,27 @@ def stop_server() -> dict[str, Any]:
         ):
             server = _STATE[srv_key]
             thread = _STATE[thr_key]
-            if server is not None:
-                server.shutdown()
-                server.server_close()
-            if thread is not None and thread.is_alive():
-                thread.join(timeout=2.0)
-            _STATE[srv_key] = None
-            _STATE[thr_key] = None
-            _STATE[app_key] = None
-            _STATE[port_key] = None
-            _STATE[tok_key] = None
+            try:
+                if server is not None:
+                    # Only call shutdown() while serve_forever() is running;
+                    # calling shutdown() on an exited thread deadlocks forever.
+                    if thread is not None and thread.is_alive():
+                        try:
+                            server.shutdown()
+                        except Exception:
+                            pass
+                    try:
+                        server.server_close()
+                    except Exception:
+                        pass
+                if thread is not None and thread.is_alive():
+                    thread.join(timeout=2.0)
+            finally:
+                _STATE[srv_key] = None
+                _STATE[thr_key] = None
+                _STATE[app_key] = None
+                _STATE[port_key] = None
+                _STATE[tok_key] = None
         return {"ok": True, "stopped": True}
 
 
@@ -198,12 +216,21 @@ def start_study_server(
             name="layered-memory-study-web",
             daemon=True,
         )
-        study_thread.start()
-        deadline = time.time() + 5.0
-        while time.time() < deadline:
-            if study_thread.is_alive():
-                break
-            time.sleep(0.05)
+        try:
+            study_thread.start()
+            deadline = time.time() + 5.0
+            while time.time() < deadline:
+                if study_thread.is_alive():
+                    break
+                time.sleep(0.05)
+            if not study_thread.is_alive():
+                raise RuntimeError("StudyLedger HTTP server thread failed to start")
+        except Exception:
+            try:
+                study_server.server_close()
+            except Exception:
+                pass
+            raise
         _STATE.update(
             {
                 "study_app": study_app,
@@ -214,35 +241,36 @@ def start_study_server(
                 "host": "127.0.0.1" if actual_host in {"0.0.0.0", "::"} else actual_host,
             }
         )
-        return runtime_status()
+        status = runtime_status()
+        if _STATE["server"] is None:
+            print(
+                "LM_STANDALONE ready "
+                f"schema_version={status['schema_version']} "
+                f"application_id={status['application_id_hex']} "
+                f"python={status['python_version']} "
+                f"url={status['study_url']} "
+                f"study_port={status['study_port']} "
+                f"db={status['db_path']}",
+                flush=True,
+            )
+        return status
 
 
-def init_and_start_server(
-    db_path: str,
+def ensure_workbench_server(
     host: str = "127.0.0.1",
     port: int = 0,
-    enable_study: bool = False,
 ) -> dict[str, Any]:
-    """Open Schema v4 storage and start the real web workbench on loopback."""
+    """Lazily start the 10-tab general workbench HTTP server when requested."""
     if host not in {"127.0.0.1", "localhost", "::1"}:
         raise ValueError("standalone server binds loopback only")
-    path = Path(db_path)
-    path.parent.mkdir(parents=True, exist_ok=True)
     with _LOCK:
-        if _STATE["server"] is not None and _STATE["db_path"] == str(path.resolve()):
-            return runtime_status()
+        db_path = _STATE["db_path"]
+        if not db_path:
+            raise RuntimeError("mobile runtime is not initialized")
         if _STATE["server"] is not None:
-            stop_server()
-        service = MemoryService(path)
-        schema = inspect_schema(path)
-        if not schema["ok"]:
-            raise RuntimeError(
-                "database identity mismatch: "
-                f"application_id={schema['application_id_hex']} "
-                f"schema_version={schema['schema_version']}"
-            )
+            return runtime_status()
         app, server = create_server(
-            path,
+            Path(db_path),
             host=host,
             port=int(port),
             require_ui_token=True,
@@ -256,36 +284,93 @@ def init_and_start_server(
             name="layered-memory-web",
             daemon=True,
         )
-        thread.start()
-        deadline = time.time() + 5.0
-        while time.time() < deadline:
-            if thread.is_alive():
-                break
-            time.sleep(0.05)
+        try:
+            thread.start()
+            deadline = time.time() + 5.0
+            while time.time() < deadline:
+                if thread.is_alive():
+                    break
+                time.sleep(0.05)
+            if not thread.is_alive():
+                raise RuntimeError("Workbench HTTP server thread failed to start")
+        except Exception:
+            try:
+                server.server_close()
+            except Exception:
+                pass
+            raise
         _STATE.update(
             {
-                "service": service,
                 "app": app,
                 "server": server,
                 "thread": thread,
-                "db_path": str(path.resolve()),
                 "host": "127.0.0.1" if actual_host in {"0.0.0.0", "::"} else actual_host,
                 "port": actual_port,
                 "token": app.operator_token,
             }
         )
+        return runtime_status()
+
+
+def init_and_start_server(
+    db_path: str,
+    host: str = "127.0.0.1",
+    port: int = 0,
+    enable_study: bool = False,
+    start_workbench: bool = True,
+) -> dict[str, Any]:
+    """Open Schema v4 storage and start loopback HTTP server(s).
+
+    Set ``start_workbench=False`` (e.g. Android standalone cold start) to skip
+    spawning the 10-tab general workbench until ``ensure_workbench_server`` is called.
+    """
+    if host not in {"127.0.0.1", "localhost", "::1"}:
+        raise ValueError("standalone server binds loopback only")
+    path = Path(db_path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with _LOCK:
+        resolved = str(path.resolve())
+        if _STATE["db_path"] == resolved and _STATE["service"] is not None:
+            if start_workbench and _STATE["server"] is None:
+                ensure_workbench_server(host=host, port=int(port))
+            if enable_study and _STATE["study_server"] is None:
+                return start_study_server(host=host, port=0)
+            return runtime_status()
+        if _STATE["server"] is not None or _STATE["study_server"] is not None:
+            stop_server()
+        service = MemoryService(path)
+        schema = inspect_schema(path)
+        if not schema["ok"]:
+            raise RuntimeError(
+                "database identity mismatch: "
+                f"application_id={schema['application_id_hex']} "
+                f"schema_version={schema['schema_version']}"
+            )
+        _STATE.update(
+            {
+                "service": service,
+                "db_path": resolved,
+                "host": host,
+                "last_point_id": None,
+                "last_memory_id": None,
+                "last_version": None,
+            }
+        )
+        if start_workbench:
+            ensure_workbench_server(host=host, port=int(port))
         if enable_study:
             return start_study_server(host=host, port=0)
         status = runtime_status()
-        print(
-            "LM_STANDALONE ready "
-            f"schema_version={status['schema_version']} "
-            f"application_id={status['application_id_hex']} "
-            f"python={status['python_version']} "
-            f"url={status['url']} "
-            f"db={status['db_path']}",
-            flush=True,
-        )
+        if start_workbench:
+            print(
+                "LM_STANDALONE ready "
+                f"schema_version={status['schema_version']} "
+                f"application_id={status['application_id_hex']} "
+                f"python={status['python_version']} "
+                f"url={status['url']} "
+                f"db={status['db_path']}",
+                flush=True,
+            )
         return status
 
 
@@ -298,7 +383,8 @@ def record_point(
     service = _require_service()
     key = (source_key or "").strip() or f"android-standalone-{uuid.uuid4().hex}"
     point_id = service.record_point(_access(), question, answer, source_key=key)
-    _STATE["last_point_id"] = int(point_id)
+    with _LOCK:
+        _STATE["last_point_id"] = int(point_id)
     return {
         "ok": True,
         "point_id": int(point_id),
@@ -318,7 +404,9 @@ def consolidate_memory(
 ) -> dict[str, Any]:
     """Consolidate a recorded point into a long-term memory."""
     service = _require_service()
-    pid = int(point_id if point_id is not None else (_STATE["last_point_id"] or 0))
+    with _LOCK:
+        fallback_pid = _STATE["last_point_id"] or 0
+    pid = int(point_id if point_id is not None else fallback_pid)
     if pid < 1:
         raise ValueError("point_id is required")
     text = (summary or "").strip()
@@ -345,8 +433,9 @@ def consolidate_memory(
         "fact_key": key,
     }
     if admission.memory_id:
-        _STATE["last_memory_id"] = admission.memory_id
-        _STATE["last_version"] = admission.version
+        with _LOCK:
+            _STATE["last_memory_id"] = admission.memory_id
+            _STATE["last_version"] = admission.version
     return payload
 
 
@@ -356,15 +445,19 @@ def confirm_memory(
 ) -> dict[str, Any]:
     """Confirm / pin a consolidated memory summary."""
     service = _require_service()
-    mid = (memory_id or _STATE["last_memory_id"] or "").strip()
-    ver = int(version if version is not None else (_STATE["last_version"] or 0))
+    with _LOCK:
+        fallback_mid = _STATE["last_memory_id"] or ""
+        fallback_ver = _STATE["last_version"] or 0
+    mid = (memory_id or fallback_mid).strip()
+    ver = int(version if version is not None else fallback_ver)
     if not mid or ver < 1:
         raise ValueError("memory_id and version are required")
     confirmed = service.confirm_memory(_access(), mid, ver, include_summary=True)
     if confirmed is None:
         return {"ok": False, "memory_id": mid, "version": ver, "confirmed_version": None}
-    _STATE["last_memory_id"] = mid
-    _STATE["last_version"] = int(confirmed)
+    with _LOCK:
+        _STATE["last_memory_id"] = mid
+        _STATE["last_version"] = int(confirmed)
     return {
         "ok": True,
         "memory_id": mid,

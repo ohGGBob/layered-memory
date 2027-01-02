@@ -144,6 +144,20 @@ class StudyWebServerTest(unittest.TestCase):
         self.assertIn("403", resp.splitlines()[0])
         self.assertIn("OriginError", resp)
 
+        for bad_origin in ("http://[::1", "http://127.0.0.1:abc", "http://127.0.0.1:99999"):
+            st_mal, _, b_mal = self._req(
+                port,
+                "GET",
+                "/api/study/state",
+                headers={
+                    "X-LM-Operator-Token": app.operator_token,
+                    "Origin": bad_origin,
+                },
+            )
+            self.assertEqual(st_mal, 403, msg=f"malformed Origin {bad_origin!r} must return 403")
+            self.assertIsInstance(b_mal, dict)
+            self.assertEqual(b_mal["type"], "OriginError")
+
     def test_state_requires_token_rejects_non_ascii_and_is_read_only(self) -> None:
         app, port = self._start_server()
         st_missing, _, _ = self._req(port, "GET", "/api/study/state")
@@ -496,6 +510,71 @@ class StudyWebServerTest(unittest.TestCase):
         self.assertNotIn("trap", md_res["result"]["markdown"])
         self.assertIn("[演示数据]", md_res["result"]["markdown"])
 
+        with self.subTest("F2 analytics endpoint auth, validation, and read-only shape"):
+            st_a_no_tok, _, _ = self._req(port, "GET", "/api/study/analytics")
+            self.assertEqual(st_a_no_tok, 403)
+            st_a_bad_orig, _, _ = self._req(
+                port,
+                "GET",
+                "/api/study/analytics",
+                headers={"X-LM-Operator-Token": app.operator_token, "Origin": "http://evil.example"},
+            )
+            self.assertEqual(st_a_bad_orig, 403)
+            for bad_days in ("6", "366", "true", "84.0", "-5", "abc"):
+                st_bd, _, _ = self._req(
+                    port,
+                    "GET",
+                    f"/api/study/analytics?days={bad_days}",
+                    headers=h,
+                )
+                self.assertEqual(st_bd, 400, msg=f"days={bad_days!r} must be rejected")
+            st_an, _, an_res = self._req(port, "GET", "/api/study/analytics?days=14", headers=h)
+            self.assertEqual(st_an, 200)
+            assert isinstance(an_res, dict)
+            self.assertTrue(an_res["ok"])
+            self.assertTrue(an_res["read_only"])
+            body = an_res["result"]
+            self.assertEqual(body["days"], 14)
+            self.assertEqual(len(body["daily_counts"]), 14)
+            self.assertEqual(body["daily_counts"][-1]["day_offset"], 0)
+            self.assertEqual(body["daily_counts"][0]["day_offset"], -13)
+            self.assertGreaterEqual(len(body["lecture_breakdown"]), 1)
+            self.assertNotIn("trap", json.dumps(an_res, ensure_ascii=False))
+
+        with self.subTest("F3 anki-tsv export endpoint auth, strict bool, and redaction"):
+            st_t_no_tok, _, _ = self._req(port, "POST", "/api/study/export/anki-tsv", body=b"{}")
+            self.assertEqual(st_t_no_tok, 403)
+            st_t_bad_bool, _, _ = self._req(
+                port,
+                "POST",
+                "/api/study/export/anki-tsv",
+                headers=h,
+                body=json.dumps({"permanent_only": "false"}).encode("utf-8"),
+            )
+            self.assertEqual(st_t_bad_bool, 400)
+            st_t_def, _, t_def = self._req(
+                port, "POST", "/api/study/export/anki-tsv", headers=h, body=b"{}"
+            )
+            self.assertEqual(st_t_def, 200)
+            assert isinstance(t_def, dict)
+            self.assertTrue(t_def["read_only"])
+            self.assertEqual(t_def["result"]["format"], "studyledger.anki_tsv.v1")
+            self.assertTrue(t_def["result"]["permanent_only"])
+            self.assertNotIn("trap", t_def["result"]["tsv"])
+            st_t_all, _, t_all = self._req(
+                port,
+                "POST",
+                "/api/study/export/anki-tsv",
+                headers=h,
+                body=json.dumps({"permanent_only": False}).encode("utf-8"),
+            )
+            self.assertEqual(st_t_all, 200)
+            assert isinstance(t_all, dict)
+            self.assertGreaterEqual(t_all["result"]["card_count"], 1)
+            self.assertNotIn("trap", t_all["result"]["tsv"])
+            for row in t_all["result"]["tsv"].splitlines():
+                self.assertEqual(len(row.split("\t")), 3)
+
     def test_eval_smoke_endpoint_is_isolated_from_live_db(self) -> None:
         app, port = self._start_server(seed_demo=True)
         h = {"X-LM-Operator-Token": app.operator_token, "Content-Type": "application/json"}
@@ -688,6 +767,11 @@ class StudyWebServerTest(unittest.TestCase):
             ("/api/study/pilot/quiz", {"participant_hash": "deadbeef", "memory_id": pf["memory_id"], "response_text": "x", "study_ts": True}),
             ("/api/study/correct", {"memory_id": pf["memory_id"], "version": True, "new_summary": "x"}),
             ("/api/study/clock", {"advance_days": True}),
+            ("/api/study/forget", {"memory_id": pf["memory_id"], "erase_text": "false"}),
+            ("/api/study/capture", {"question": "q", "raw_transcript": "r", "summary": "s", "canonical_key": "k-bool", "is_demo": "false"}),
+            ("/api/study/errata", {"canonical_key": "k-bool", "question": "q", "raw_errata_text": "r", "new_summary": "s", "is_demo": "false"}),
+            ("/api/study/relay/markdown", {"permanent_only": "false"}),
+            ("/api/study/relay/delta-export", {"use_cursor": "false"}),
         ):
             st, _, _ = self._req(port, "POST", path, headers=h, body=json.dumps(body_obj).encode("utf-8"))
             self.assertEqual(st, 400, msg=f"{path} should reject bool")

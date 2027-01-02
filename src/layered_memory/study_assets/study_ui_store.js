@@ -25,9 +25,9 @@
     return typeof u === "string" && u.length > 0 && u.length <= 131072 && THUMB_DATA_URL_RE.test(u);
   }
   const THEME_META_COLOR = {
-    light: "#1B365D",
+    light: "#FFFFFF",
     dark: "#0F172A",
-    sepia: "#3D2E1E",
+    sepia: "#FBF6EC",
     high_contrast: "#003380",
   };
 
@@ -81,14 +81,63 @@
       if (!p.compact_banner) banner.classList.remove("expanded");
     }
     const fabCap = document.getElementById("fab-capture");
-    if (fabCap) fabCap.hidden = !p.show_fab || StudyStore.route === "capture";
+    if (fabCap) fabCap.hidden = !p.show_fab || StudyStore.route === "capture" || StudyStore.route === "settings";
+  }
+
+  function syncNavChrome() {
+    document.querySelectorAll("[data-route]").forEach((btn) => {
+      const isActive = btn.getAttribute("data-route") === StudyStore.route;
+      btn.classList.toggle("active", isActive);
+      if (isActive) btn.setAttribute("aria-current", "page");
+      else btn.removeAttribute("aria-current");
+    });
+    const fabCap = document.getElementById("fab-capture");
+    if (fabCap) fabCap.hidden = !StudyStore.prefs.show_fab || StudyStore.route === "capture" || StudyStore.route === "settings";
+  }
+
+  function runWithButtonLock(btn, fn) {
+    if (btn && btn.dataset && btn.dataset.busy === "1") return Promise.resolve();
+    if (btn) {
+      if (btn.dataset) btn.dataset.busy = "1";
+      btn.disabled = true;
+    }
+    return Promise.resolve()
+      .then(fn)
+      .finally(() => {
+        if (btn && btn.isConnected) {
+          if (btn.dataset) delete btn.dataset.busy;
+          btn.disabled = false;
+        }
+      });
+  }
+
+  function guardFormSubmit(form, handler) {
+    if (!form) return;
+    form.onsubmit = async (ev) => {
+      ev.preventDefault();
+      if (form.dataset && form.dataset.submitting === "1") return;
+      const submitBtn = form.querySelector('button[type="submit"]');
+      if (form.dataset) form.dataset.submitting = "1";
+      if (submitBtn) submitBtn.disabled = true;
+      try {
+        await handler(ev);
+      } finally {
+        if (form.isConnected) {
+          if (form.dataset) delete form.dataset.submitting;
+          if (submitBtn) submitBtn.disabled = false;
+        }
+      }
+    };
   }
 
   let toastTimer = null;
   function showToast(msg, kind = "ok") {
     const el = document.getElementById("toast");
+    if (!el) return;
+    const tone = kind === "error" ? "error" : (kind === "warn" ? "warn" : "ok");
     el.textContent = msg;
-    el.className = "toast " + (kind === "error" ? "error" : "ok");
+    el.className = "toast " + tone;
+    el.setAttribute("aria-live", tone === "error" ? "assertive" : "polite");
     el.hidden = false;
     clearTimeout(toastTimer);
     toastTimer = setTimeout(() => { el.hidden = true; }, 3200);
@@ -176,17 +225,63 @@
     lastPilotEnroll: null,
     armedEraseId: null,
     advancedToolsOpen: false,
+    captureFormOpen: false,
     syncingOffline: false,
     showNewCourse: false,
     cardFilter: "all",
     cardSearch: "",
     editingTerm: null,
+    reviewSession: { active: false, queue: [], missed: [], cursor: 0, completed: 0, passed: 0, newlyConfirmable: [], round: 1, gradedKey: "" },
+    analytics: null,
+    analyticsCourse: "",
+    analyticsError: false,
+    analyticsSeq: 0,
+    refreshSeq: 0,
+    ticketReqSeq: 0,
+    prefPatchSeq: 0,
+    thumbSeq: 0,
     listeners: [],
     subscribe(fn) { this.listeners.push(fn); },
     notify() { this.listeners.forEach((fn) => fn()); },
+    resetReviewSession() {
+      this.reviewSession = { active: false, queue: [], missed: [], cursor: 0, completed: 0, passed: 0, newlyConfirmable: [], round: 1, gradedKey: "" };
+    },
+    clearAnalyticsState() {
+      this.analytics = null;
+      this.analyticsCourse = "";
+      this.analyticsError = false;
+      this.analyticsSeq += 1;
+    },
+    async loadAnalytics(days = 84) {
+      const seq = ++this.analyticsSeq;
+      const courseAtStart = this.course;
+      try {
+        const qs = new URLSearchParams();
+        if (courseAtStart) qs.set("course", courseAtStart);
+        qs.set("days", String(days));
+        const r = await StudyApi.fetchJson("/api/study/analytics?" + qs.toString(), { headers: StudyApi.headers() }, 15000);
+        if (seq !== this.analyticsSeq || this.course !== courseAtStart) return null;
+        this.analytics = r.result || null;
+        this.analyticsCourse = courseAtStart;
+        this.analyticsError = false;
+        if (typeof refreshAnalyticsSlots === "function") refreshAnalyticsSlots();
+        return this.analytics;
+      } catch (_e) {
+        if (seq === this.analyticsSeq && this.course === courseAtStart) {
+          this.analyticsError = true;
+          if (typeof refreshAnalyticsSlots === "function") refreshAnalyticsSlots();
+        }
+        return null;
+      }
+    },
     async refresh() {
+      const seq = ++this.refreshSeq;
+      const reqCourse = this.course;
+      const reqLecture = this.lecture;
       this.armedEraseId = null;
-      this.state = await StudyApi.getState(this.course, this.lecture);
+      const nextState = await StudyApi.getState(reqCourse, reqLecture);
+      if (seq !== this.refreshSeq || this.course !== reqCourse || this.lecture !== reqLecture) return;
+      this.state = nextState;
       if (this.state.preferences) {
         this.prefs = mergePrefs(this.state.preferences);
         saveCachedPrefs(this.prefs);
@@ -202,9 +297,16 @@
         this.activeQuiz = null;
         this.activeHints = [];
       }
+      if (this.ticketState && this.ticketState.memory_id && !alive.some((c) => c.memory_id === this.ticketState.memory_id)) {
+        this.clearTicket();
+      }
       this.notify();
+      if (this.route === "ledger" || this.route === "review") {
+        this.loadAnalytics(84);
+      }
     },
     clearTicket() {
+      this.ticketReqSeq += 1;
       if (this.ticketTimer) clearInterval(this.ticketTimer);
       this.ticketTimer = null;
       this.ticketState = null;
@@ -212,12 +314,14 @@
   };
 
   async function savePrefPatch(patch, { rerender = true, toastMsg = null } = {}) {
+    const seq = ++StudyStore.prefPatchSeq;
     const prev = Object.assign({}, StudyStore.prefs);
     StudyStore.prefs = mergePrefs(Object.assign({}, prev, patch));
     applyPrefs(StudyStore.prefs);
     saveCachedPrefs(StudyStore.prefs);
     try {
       const r = await StudyApi.post("/api/study/preferences", { preferences: patch });
+      if (seq !== StudyStore.prefPatchSeq) return true;
       StudyStore.prefs = mergePrefs(r.result);
       applyPrefs(StudyStore.prefs);
       saveCachedPrefs(StudyStore.prefs);
@@ -226,33 +330,59 @@
       if (rerender) render();
       return true;
     } catch (e) {
-      StudyStore.prefs = prev;
-      applyPrefs(prev);
-      saveCachedPrefs(prev);
+      if (seq === StudyStore.prefPatchSeq) {
+        StudyStore.prefs = prev;
+        applyPrefs(prev);
+        saveCachedPrefs(prev);
+      }
       showToast("保存设置失败：" + e.message, "error");
-      if (rerender) render();
+      if (rerender && seq === StudyStore.prefPatchSeq) render();
       return false;
     }
   }
 
   // --- StudyRouter ---
   const ROUTES = ["capture", "correct", "review", "search", "ledger", "settings"];
+  function parseRouteHash(hash) {
+    const r = String(hash || "#capture").replace(/^#/, "");
+    return ROUTES.includes(r) ? r : "";
+  }
   const StudyRouter = {
     go(route) {
       if (!ROUTES.includes(route)) route = "capture";
+      const changed = StudyStore.route !== route;
       StudyStore.route = route;
       StudyStore.armedEraseId = null;
-      window.location.hash = "#" + route;
+      StudyStore.showNewCourse = false;
+      if (window.location.hash !== "#" + route) {
+        window.location.hash = "#" + route;
+      }
+      syncNavChrome();
+      if (changed && typeof window.scrollTo === "function") {
+        window.scrollTo({ top: 0, behavior: "auto" });
+      }
       StudyStore.notify();
+      if (StudyStore.state && (route === "ledger" || route === "review")) {
+        StudyStore.loadAnalytics(84);
+      }
     },
     init() {
-      const initial = (window.location.hash || "#capture").replace("#", "");
-      StudyStore.route = ROUTES.includes(initial) ? initial : "capture";
+      StudyStore.route = parseRouteHash(window.location.hash) || "capture";
+      syncNavChrome();
       window.addEventListener("hashchange", () => {
-        const r = (window.location.hash || "#capture").replace("#", "");
-        if (ROUTES.includes(r) && r !== StudyStore.route) {
+        const r = parseRouteHash(window.location.hash);
+        if (r && r !== StudyStore.route) {
           StudyStore.route = r;
+          StudyStore.armedEraseId = null;
+          StudyStore.showNewCourse = false;
+          syncNavChrome();
+          if (typeof window.scrollTo === "function") {
+            window.scrollTo({ top: 0, behavior: "auto" });
+          }
           StudyStore.notify();
+          if (StudyStore.state && (r === "ledger" || r === "review")) {
+            StudyStore.loadAnalytics(84);
+          }
         }
       });
     },
@@ -292,7 +422,7 @@
     },
     init() {
       window.addEventListener("online", () => { this.online = true; this.paint(); showToast("网络已恢复，可同步离线队列"); });
-      window.addEventListener("offline", () => { this.online = false; this.paint(); showToast("当前处于离线状态，采集可暂存至本地队列", "error"); });
+      window.addEventListener("offline", () => { this.online = false; this.paint(); showToast("当前处于离线状态，采集可暂存至本地队列", "warn"); });
       this.paint();
     },
   };
@@ -302,11 +432,20 @@
   // Global bindings
   const honestyBanner = document.getElementById("honesty-banner");
   if (honestyBanner) honestyBanner.addEventListener("click", () => {
-    if (honestyBanner.classList.contains("compact")) honestyBanner.classList.toggle("expanded");
+    if (honestyBanner.classList.contains("compact") || window.innerWidth <= 768) {
+      honestyBanner.classList.toggle("expanded");
+    }
   });
 
   const fabCaptureBtn = document.getElementById("fab-capture");
-  if (fabCaptureBtn) fabCaptureBtn.addEventListener("click", () => StudyRouter.go("capture"));
+  if (fabCaptureBtn) fabCaptureBtn.addEventListener("click", () => {
+    StudyStore.captureFormOpen = true;
+    StudyRouter.go("capture");
+    setTimeout(() => {
+      const el = document.getElementById("ingest-raw-text");
+      if (el && el.focus) el.focus();
+    }, 40);
+  });
 
   // Passive horizontal touch-swipe navigation between main tabs (respects prefs.swipe_nav)
   let swipeStartX = 0;
@@ -374,7 +513,11 @@
     StudyStore.relayExportText = "";
     StudyStore.pilotSmokeResult = null;
     StudyStore.armedEraseId = null;
+    StudyStore.captureFormOpen = false;
     StudyStore.showNewCourse = false;
+    StudyStore.thumbSeq += 1;
+    StudyStore.resetReviewSession();
+    StudyStore.clearAnalyticsState();
     clearGroundingState();
     clearSyncState();
     StudyStore.refresh().then(() => showToast("已切换课程作用域：" + clean)).catch((e) => showToast(e.message, "error"));
@@ -419,10 +562,12 @@
     btn.addEventListener("click", () => StudyRouter.go(btn.getAttribute("data-route")));
   });
   document.getElementById("btn-refresh").addEventListener("click", () => StudyStore.refresh().catch((e) => showToast(e.message, "error")));
-  document.getElementById("btn-seed-demo").addEventListener("click", async () => {
+  const btnSeedDemo = document.getElementById("btn-seed-demo");
+  btnSeedDemo.addEventListener("click", () => runWithButtonLock(btnSeedDemo, async () => {
     try {
       const r = await StudyApi.post("/api/study/seed-demo", {});
       if (r.course && r.course !== StudyStore.course) {
+        StudyStore.clearTicket();
         StudyStore.course = r.course;
         clearGroundingState();
         clearSyncState();
@@ -430,6 +575,6 @@
       showToast(r.already_seeded ? "演示课程已在当前会话中加载" : "已加载《操作系统》演示数据（已显式标注）");
       await StudyStore.refresh();
     } catch (e) { showToast(e.message, "error"); }
-  });
+  }));
 
   }

@@ -512,6 +512,21 @@ class StudyWebApp:
             snap["preferences"] = self.study.get_preferences(self.owner)
             return snap
 
+    def get_analytics(
+        self,
+        *,
+        course: str | None = None,
+        lecture: str | None = None,
+        now: float | None = None,
+        days: int = 84,
+    ) -> dict[str, Any]:
+        """Strictly read-only study analytics payload."""
+        with self._lock:
+            eff_now = self.current_now if now is None else float(now)
+            acc = self.build_access(course=course, lecture=lecture)
+            analytics = self.study.get_study_analytics(acc, now=eff_now, days=days)
+            return {"ok": True, "read_only": True, "result": analytics}
+
     def dispatch_post(self, path: str, payload: dict[str, Any]) -> dict[str, Any]:
         # Run synthetic smoke evaluation outside the global lock; it uses an
         # isolated TemporaryDirectory and never touches self.svc/self.study/self.relay.
@@ -634,7 +649,7 @@ class StudyWebApp:
                     observed_at=_opt_float(payload.get("observed_at")),
                     expires_at=_opt_float(payload.get("expires_at")),
                     now=eff_now,
-                    is_demo=bool(payload.get("is_demo", False)),
+                    is_demo=_req_bool(payload.get("is_demo", False), "is_demo"),
                 )
                 return {"ok": True, "result": res}
 
@@ -676,7 +691,7 @@ class StudyWebApp:
                     details=_parse_details(payload.get("details")),
                     verified_at=_opt_float(payload.get("verified_at")),
                     now=eff_now,
-                    is_demo=bool(payload.get("is_demo", False)),
+                    is_demo=_req_bool(payload.get("is_demo", False), "is_demo"),
                 )
                 return {"ok": True, "result": res}
 
@@ -874,7 +889,7 @@ class StudyWebApp:
                 res = self.study.forget_note(
                     acc,
                     _req_str(payload.get("memory_id"), "memory_id"),
-                    erase_text=bool(payload.get("erase_text", False)),
+                    erase_text=_req_bool(payload.get("erase_text", False), "erase_text"),
                     now=eff_now,
                 )
                 return {"ok": True, "result": res}
@@ -903,7 +918,7 @@ class StudyWebApp:
             if path == "/api/study/relay/delta-export":
                 if "since_ts" in payload and payload["since_ts"] not in (None, ""):
                     since_ts = _req_float(payload["since_ts"], "since_ts")
-                elif payload.get("use_cursor"):
+                elif _req_bool(payload.get("use_cursor", False), "use_cursor"):
                     since_ts = self.relay.get_last_export_cursor(acc)
                 else:
                     since_ts = 0.0
@@ -926,10 +941,18 @@ class StudyWebApp:
             if path == "/api/study/relay/markdown":
                 res = self.relay.export_course_markdown(
                     acc,
-                    permanent_only=bool(payload.get("permanent_only", False)),
+                    permanent_only=_req_bool(payload.get("permanent_only", False), "permanent_only"),
                     now=eff_now,
                 )
                 return {"ok": True, "result": res}
+
+            if path == "/api/study/export/anki-tsv":
+                res = self.relay.export_anki_tsv(
+                    acc,
+                    permanent_only=_req_bool(payload.get("permanent_only", True), "permanent_only"),
+                    now=eff_now,
+                )
+                return {"ok": True, "read_only": True, "result": res}
 
             if path == "/api/study/ingest/draft":
                 res = self.ingest.extract_note_draft(
@@ -1041,7 +1064,11 @@ def make_study_handler(app: StudyWebApp) -> type[BaseHTTPRequestHandler]:
                 raw_origin = origins[0].strip()
                 if raw_origin.lower() == "null":
                     return "Disallowed null Origin"
-                parsed = urlparse(raw_origin)
+                try:
+                    parsed = urlparse(raw_origin)
+                    origin_port = 80 if parsed.port is None else parsed.port
+                except ValueError:
+                    return "Malformed or disallowed Origin header"
                 if (
                     parsed.scheme != "http"
                     or parsed.hostname is None
@@ -1053,7 +1080,6 @@ def make_study_handler(app: StudyWebApp) -> type[BaseHTTPRequestHandler]:
                 ):
                     return "Malformed or disallowed Origin header"
                 origin_host = parsed.hostname.lower()
-                origin_port = 80 if parsed.port is None else parsed.port
                 if origin_host not in app.allowed_hosts or origin_port != self._server_port():
                     return f"Disallowed Origin: {raw_origin}"
             return None
@@ -1076,7 +1102,7 @@ def make_study_handler(app: StudyWebApp) -> type[BaseHTTPRequestHandler]:
                     pass
 
         def _send_json(self, status: int, data: dict[str, Any], *, close_conn: bool = False) -> None:
-            raw = json.dumps(data, ensure_ascii=False).encode("utf-8")
+            raw = json.dumps(data, ensure_ascii=False, allow_nan=False).encode("utf-8")
             self.send_response(status)
             self.send_header("Content-Type", "application/json; charset=utf-8")
             self.send_header("Content-Length", str(len(raw)))
@@ -1179,7 +1205,11 @@ def make_study_handler(app: StudyWebApp) -> type[BaseHTTPRequestHandler]:
                 self._send_json(HTTPStatus.FORBIDDEN, {"ok": False, "error": host_err, "type": "HostError"})
                 return
 
-            parsed = urlparse(self.path)
+            try:
+                parsed = urlparse(self.path)
+            except ValueError as exc:
+                self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": f"Malformed request URL: {exc}", "type": "ValueError"})
+                return
             if parsed.path in ("/", "/index.html"):
                 if app.require_ui_token and not self._authorize_ui(bootstrap=True):
                     return
@@ -1238,6 +1268,37 @@ def make_study_handler(app: StudyWebApp) -> type[BaseHTTPRequestHandler]:
                         {"ok": False, "error": str(exc), "type": type(exc).__name__},
                     )
                 return
+            if parsed.path == "/api/study/analytics":
+                if not self._authorize_ui(bootstrap=False):
+                    return
+                qs = parse_qs(parsed.query)
+                course = qs.get("course", [None])[0]
+                lecture = qs.get("lecture", [None])[0]
+                now_q = qs.get("now", [None])[0]
+                days_q = qs.get("days", [None])[0]
+                try:
+                    now_val = float(now_q) if now_q not in (None, "") else None
+                    if now_val is not None and not math.isfinite(now_val):
+                        raise ValueError("query parameter 'now' must be a finite number")
+                    if days_q in (None, ""):
+                        days_val = 84
+                    else:
+                        raw_days = days_q.strip()
+                        if not _DIGITS_RE.fullmatch(raw_days):
+                            raise ValueError("query parameter 'days' must be an integer within [7, 365]")
+                        days_val = int(raw_days)
+                        if days_val < 7 or days_val > 365:
+                            raise ValueError(f"query parameter 'days' must be within [7, 365]; got {days_val}")
+                    self._send_json(
+                        HTTPStatus.OK,
+                        app.get_analytics(course=course, lecture=lecture, now=now_val, days=days_val),
+                    )
+                except Exception as exc:
+                    self._send_json(
+                        HTTPStatus.BAD_REQUEST,
+                        {"ok": False, "error": str(exc), "type": type(exc).__name__},
+                    )
+                return
             self._send_json(HTTPStatus.NOT_FOUND, {"ok": False, "error": f"Not found: {parsed.path}"})
 
         def do_POST(self) -> None:  # noqa: N802
@@ -1270,7 +1331,11 @@ def make_study_handler(app: StudyWebApp) -> type[BaseHTTPRequestHandler]:
                 self._send_json(status, {"ok": False, "error": err_msg, "type": err_type}, close_conn=True)
                 return
 
-            parsed = urlparse(self.path)
+            try:
+                parsed = urlparse(self.path)
+            except ValueError as exc:
+                self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "error": f"Malformed request URL: {exc}", "type": "ValueError"}, close_conn=True)
+                return
             try:
                 res = app.dispatch_post(parsed.path, payload)
                 status = HTTPStatus.OK if res.get("ok", True) else HTTPStatus.NOT_FOUND
